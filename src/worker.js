@@ -9,7 +9,7 @@ import {caracas,cleanCaracas} from './caracas.js'
 import {syncPosterGallery} from './poster-gallery.js'
 import {activateWalletLimit,campaignCheckout,finalPosterFunding,expandTo250} from './campaign-pay.js'
 import {market,syncMarketplace} from './market.js'
-import {payoutsReady,requirePayouts} from './payout-access.js'
+import {payoutsReady,requirePayouts,hasRecentPayoutSignIn,PAYOUT_KEY_REQUIRED} from './payout-access.js'
 import {locationResult,placeReview} from './place-review.js'
 import {forge} from './forge.js'
 import {funding} from './funding.js'
@@ -133,7 +133,17 @@ export default {async scheduled(event,env,ctx){
  if(p.startsWith('/api/wallet/')){
   const id=await user(req,db);
   if(['/api/wallet/balance','/api/wallet/pay','/api/wallet/reconcile'].includes(p)&&!(await identity(env,id)).signedIn)fail(401,'Sign in with Nostr.');
-  if(p==='/api/wallet/pay'&&!['pilot','on'].includes(env.LIVE_PAYMENTS))fail(503,'Payouts are paused.');
+  if(p==='/api/wallet/balance'&&method==='GET'){
+   // The balance also says whether a withdrawal is authorized right now (audit H1).
+   const result=await forge(req,env,{id,body,json,fail})
+   if(!result.ok)return result
+   return json({...await result.json(),withdrawalVerified:await hasRecentPayoutSignIn(db,id)})
+  }
+  if(p==='/api/wallet/pay'){
+   if(!['pilot','on'].includes(env.LIVE_PAYMENTS))fail(503,'Payouts are paused.');
+   // Only the enrolled payout key, signed in the last five minutes, moves the balance.
+   if(!await hasRecentPayoutSignIn(db,id))fail(403,PAYOUT_KEY_REQUIRED);
+  }
   return await forge(req,env,{id,body,json,fail});
  }
  if(p==='/api/status'&&method==='GET')return json(await state(db,await user(req,db)));

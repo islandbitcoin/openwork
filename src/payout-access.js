@@ -1,3 +1,21 @@
+// Payout key binding (audit H1). A withdrawal needs a personal sign-in with
+// exactly the worker's enrolled payout key (workers.payout_pubkey, migration
+// 0054) inside the last five minutes. A personal sign-in grant lasts eight hours
+// (src/reviewer.js), so a grant that ends more than 7h55m from now is fresh.
+// Sign-out and recovery set until_ms=0, so they also end this check.
+export const PAYOUT_SIGN_IN_MS = 5 * 60000
+export const SIGN_IN_GRANT_MS = 8 * 3600000
+
+export async function hasRecentPayoutSignIn(db, worker, now = Date.now()) {
+  if (!worker) return false
+  return !!await db.prepare(`
+    SELECT 1 FROM workers w JOIN nostr_login n ON n.worker=w.id
+    WHERE w.id=? AND w.payout_pubkey IS NOT NULL AND n.pubkey=w.payout_pubkey AND n.until_ms>?
+  `).bind(worker, now + SIGN_IN_GRANT_MS - PAYOUT_SIGN_IN_MS).first()
+}
+
+export const PAYOUT_KEY_REQUIRED = 'Sign again with the Nostr account linked to your earnings.'
+
 // Payout readiness (audit H3). New paid work may start only while a worker
 // could actually withdraw what it earns. Money and work already in the system
 // keep their way out: syncing an existing invoice, submitting, reviewing and

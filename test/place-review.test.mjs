@@ -27,7 +27,7 @@ test('Private automatic review checks GPS on the server; only a pending Place ca
  const post=(id,scene,fp='0123456789abcdef',revision='r')=>req('place-review/decision',{id,scene,fingerprint:fp,revision})
  assert.equal((await req('place-review/next',null,'')).status,403);assert.equal((await req('review/queue',null,'limited')).status,403)
  assert.deepEqual(await next(),{ready:false})
- d.exec("INSERT INTO place_policy VALUES(1,'r','Test venue',44,-72,50,NULL); INSERT INTO workers VALUES ('w','hash',0,null);UPDATE missions SET budget=400 WHERE id='place'")
+ d.exec("INSERT INTO place_policy VALUES(1,'r','Test venue',44,-72,50,NULL); INSERT INTO workers(id,token_hash,created,recovery_hash) VALUES ('w','hash',0,null);UPDATE missions SET budget=400 WHERE id='place'")
  const add=(id,m=meta())=>d.prepare("INSERT INTO submissions(id,worker,mission,amount,stamp,body,photo,hash) VALUES(?,'w','place',10,?,?,x'ffd8ff00ffd9',?)").run(id,t,JSON.stringify(m),id)
  add('far',meta(44.03));let x=await next();assert.equal(x.location,'outside');assert.ok(!x.jpeg)
  assert.equal((await(await post('far','public_place')).json()).reason,'outside')

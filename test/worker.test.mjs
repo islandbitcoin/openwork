@@ -232,3 +232,167 @@ test('a legacy worker with only a recovery code restores, signs in with any key,
  // A new code can be saved for the next recovery.
  assert.match(await f.saveCode(restored),/^[a-f0-9]{64}$/)
 })
+
+// Audit H1: only the enrolled payout key, signed in the last five minutes, withdraws.
+// wallet/pay with an empty body answers 400 (invoice validation) once every sign-in
+// gate has passed, and 403 when the payout key gate refuses. No mint is reached.
+const payoutKey=(f,id)=>f.db.prepare('SELECT payout_pubkey FROM workers WHERE id=?').get(id).payout_pubkey
+const available=(f,id)=>f.db.prepare('SELECT sats FROM wallet_available WHERE worker=?').get(id)?.sats??0
+const verified=async(f,cookie)=>(await(await f.call('wallet/balance',cookie)).json()).withdrawalVerified
+const withdraw=async(f,cookie)=>(await f.call('wallet/pay',cookie,{})).status
+
+test('only the enrolled payout key withdraws: another signer with the same cookie is refused',async()=>{
+ const f=await recoveryFixture(),owner=f.key(),thief=f.key()
+ const cookie=await f.session(),id=f.workerOf();f.earn(id,1)
+ assert.equal(await f.login(cookie,owner),200)
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ assert.equal(await verified(f,cookie),true)
+ assert.equal(await withdraw(f,cookie),400)
+ // Someone holding the same cookie signs in with their own key.
+ assert.equal(await f.login(cookie,thief),200)
+ assert.equal((await f.status(cookie)).signedIn,true)
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ assert.equal(await verified(f,cookie),false)
+ const r=await f.call('wallet/pay',cookie,{})
+ assert.equal(r.status,403)
+ assert.equal((await r.json()).error,'Sign again with the Nostr account linked to your earnings.')
+ // The enrolled key signs again and withdraws.
+ assert.equal(await f.login(cookie,owner),200)
+ assert.equal(await withdraw(f,cookie),400)
+ assert.equal(available(f,id),10)
+})
+
+test('a sign-in older than five minutes cannot withdraw until the enrolled key signs again',async()=>{
+ const f=await recoveryFixture(),owner=f.key()
+ const cookie=await f.session(),id=f.workerOf();f.earn(id,1)
+ assert.equal(await f.login(cookie,owner),200)
+ const age=ms=>f.db.prepare('UPDATE nostr_login SET until_ms=? WHERE worker=?').run(Date.now()+8*3600000-ms,id)
+ age(4*60000);assert.equal(await withdraw(f,cookie),400)
+ // Signed in six minutes ago: still signed in for the rest of the app, not for a withdrawal.
+ age(6*60000)
+ assert.equal((await f.status(cookie)).signedIn,true)
+ assert.equal(await verified(f,cookie),false)
+ assert.equal(await withdraw(f,cookie),403)
+ // Signing out also ends it.
+ assert.equal(await f.login(cookie,owner),200);assert.equal(await withdraw(f,cookie),400)
+ await f.call('nostr/logout',cookie,{})
+ assert.equal(await withdraw(f,cookie),401)
+ assert.equal(await f.login(cookie,owner),200);assert.equal(await withdraw(f,cookie),400)
+ assert.equal(available(f,id),10)
+})
+
+test('a worker with a balance and no key enrolls on the first personal sign-in, then withdraws',async()=>{
+ const f=await recoveryFixture(),first=f.key()
+ const cookie=await f.session(),id=f.workerOf();f.earn(id,1)
+ assert.equal(payoutKey(f,id),null)
+ // The setup prompt sends this worker to sign in; that sign-in is the enrollment.
+ assert.equal((await f.status(cookie)).earningsSetup,true)
+ assert.equal(await withdraw(f,cookie),401)
+ assert.equal(await f.login(cookie,first),200)
+ assert.equal(payoutKey(f,id),f.hex(first))
+ assert.equal(await verified(f,cookie),true)
+ assert.equal(await withdraw(f,cookie),400)
+ assert.equal(available(f,id),10)
+})
+
+test('a reviewer-only sign-in does not enroll a payout key or authorize a withdrawal',async()=>{
+ const f=await recoveryFixture()
+ const cookie=await f.session(),id=f.workerOf();f.earn(id,1)
+ // The task-map reviewer counts as signed in for the app, and the campaign reviewer signs in too.
+ assert.equal(await f.login(cookie,f.admin,'task-map/'),200)
+ assert.equal(await f.login(cookie,f.campaign,'caracas/reviewer-'),200)
+ assert.equal((await f.status(cookie)).signedIn,true)
+ assert.equal(payoutKey(f,id),null)
+ assert.equal(await verified(f,cookie),false)
+ assert.equal(await withdraw(f,cookie),403)
+ // A personal sign-in enrolls.
+ assert.equal(await f.login(cookie,f.admin),200)
+ assert.equal(payoutKey(f,id),f.hex(f.admin))
+ assert.equal(await withdraw(f,cookie),400)
+})
+
+test('an enrolled payout key cannot be changed by any code path or by a direct UPDATE',async()=>{
+ const f=await recoveryFixture(),owner=f.key(),other=f.key()
+ const cookie=await f.session(),id=f.workerOf();f.earn(id,1)
+ assert.equal(await f.login(cookie,owner),200)
+ const enrolled=f.hex(owner)
+ // Code paths: another personal key, reviewer sign-ins, sign-out, recovery, a new recovery code.
+ assert.equal(await f.login(cookie,other),200)
+ assert.equal(await f.login(cookie,f.admin,'task-map/'),200)
+ assert.equal(await f.login(cookie,f.campaign,'caracas/reviewer-'),200)
+ await f.call('nostr/logout',cookie,{})
+ const restored=(await f.restore(await f.saveCode(cookie))).cookie
+ assert.equal(await f.login(restored,other),200)
+ assert.match(await f.saveCode(restored),/^[a-f0-9]{64}$/)
+ assert.equal(payoutKey(f,id),enrolled)
+ // Direct writes.
+ assert.throws(()=>f.db.prepare('UPDATE workers SET payout_pubkey=? WHERE id=?').run(f.hex(other),id),/payout key already enrolled/)
+ assert.throws(()=>f.db.prepare('UPDATE workers SET payout_pubkey=NULL WHERE id=?').run(id),/payout key already enrolled/)
+ assert.throws(()=>f.db.prepare('UPDATE workers SET token_hash=token_hash,payout_pubkey=? WHERE id=?').run(f.hex(other),id),/payout key already enrolled/)
+ f.db.prepare('UPDATE workers SET payout_pubkey=? WHERE id=?').run(enrolled,id) // Same value: no change, allowed.
+ assert.equal(payoutKey(f,id),enrolled)
+ assert.equal(await withdraw(f,restored),403)
+ assert.equal(available(f,id),10)
+})
+
+test('migration 0054 backfills each payout key from the signer already on record',()=>{
+ const db=new DatabaseSync(':memory:'),files=fs.readdirSync(new URL('../migrations',import.meta.url)).filter(x=>x.endsWith('.sql')).sort()
+ assert.ok(files.includes('0054.sql'))
+ const run=f=>db.exec(fs.readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'))
+ for(const f of files.filter(f=>f<'0054.sql'))run(f)
+ const k=c=>c.repeat(64),worker=id=>db.prepare('INSERT INTO workers(id,token_hash,created) VALUES(?,?,0)').run(id,'t-'+id)
+ const sign=(table,id,pubkey,until=Date.now()+60000)=>db.prepare('INSERT INTO '+table+' VALUES(?,NULL,0,?,?)').run(id,pubkey,until)
+ for(const id of ['personal','map','both','none','campaign','signedout','challenge'])worker(id)
+ sign('nostr_login','personal',k('a'))
+ sign('map_reviewer_login','map',k('b'))
+ sign('nostr_login','both',k('c'));sign('map_reviewer_login','both',k('d'))
+ sign('reviewer_login','campaign',k('e'))
+ sign('nostr_login','signedout',k('f'),0) // Signed out or recovered: 0052 keeps the pubkey.
+ db.prepare('INSERT INTO nostr_login VALUES(?,?,?,NULL,0)').run('challenge','nonce',Date.now()+60000) // Challenge only, never signed.
+ sign('map_reviewer_login','challenge',k('9'))
+ run('0054.sql')
+ const got=Object.fromEntries(db.prepare('SELECT id,payout_pubkey FROM workers').all().map(r=>[r.id,r.payout_pubkey]))
+ assert.deepEqual(got,{personal:k('a'),map:k('b'),both:k('c'),none:null,campaign:null,signedout:k('f'),challenge:k('9')})
+ // The backfilled key is held by the guard like any enrolled key.
+ assert.throws(()=>db.prepare("UPDATE workers SET payout_pubkey=? WHERE id='map'").run(k('1')),/payout key already enrolled/)
+ // After the migration, a map reviewer sign-in no longer enrolls; a personal sign-in does.
+ sign('map_reviewer_login','none',k('2'))
+ db.prepare("UPDATE map_reviewer_login SET pubkey=? WHERE worker='none'").run(k('2'))
+ assert.equal(db.prepare("SELECT payout_pubkey FROM workers WHERE id='none'").get().payout_pubkey,null)
+ db.prepare("INSERT INTO nostr_login VALUES('none','n',1,NULL,0)").run()
+ db.prepare("UPDATE nostr_login SET nonce=NULL,pubkey=?,until_ms=? WHERE worker='none'").run(k('3'),Date.now()+60000)
+ assert.equal(db.prepare("SELECT payout_pubkey FROM workers WHERE id='none'").get().payout_pubkey,k('3'))
+})
+
+test('after a recovery restore, a legacy worker enrolls and withdraws and an enrolled worker must use that key, with balances unchanged',async()=>{
+ const f=await recoveryFixture(),enrolledKey=f.key(),other=f.key(),newcomer=f.key()
+ const legacy=await f.session(),lid=f.workerOf();f.earn(lid,1)
+ const known=await f.session(),kid=f.workerOf();f.earn(kid,2)
+ assert.equal(await f.login(known,enrolledKey),200)
+ const total=()=>f.db.prepare('SELECT sum(sats) AS n FROM wallet_available').get().n
+ const before={legacy:available(f,lid),known:available(f,kid),total:total()}
+ const check=()=>assert.deepEqual({legacy:available(f,lid),known:available(f,kid),total:total()},before)
+ const legacyBack=(await f.restore(await f.saveCode(legacy))).cookie
+ const knownBack=(await f.restore(await f.saveCode(known))).cookie
+ check()
+ // Legacy worker: no key on record, so the first personal sign-in after recovery enrolls.
+ assert.equal(payoutKey(f,lid),null)
+ assert.equal(await withdraw(f,legacyBack),401)
+ assert.equal(await f.login(legacyBack,newcomer),200)
+ assert.equal(payoutKey(f,lid),f.hex(newcomer))
+ assert.equal(await withdraw(f,legacyBack),400)
+ check()
+ // Enrolled worker: recovery signed every key out; a different key cannot withdraw.
+ assert.equal(await withdraw(f,knownBack),401)
+ assert.equal(await f.login(knownBack,other),200)
+ assert.equal(await verified(f,knownBack),false)
+ assert.equal(await withdraw(f,knownBack),403)
+ assert.equal(await f.login(knownBack,enrolledKey),200)
+ assert.equal(await verified(f,knownBack),true)
+ assert.equal(await withdraw(f,knownBack),400)
+ assert.equal(payoutKey(f,kid),f.hex(enrolledKey))
+ check()
+ // Balances never move between accounts: each worker sees only its own.
+ assert.equal((await(await f.call('wallet/balance',legacyBack)).json()).available,10)
+ assert.equal((await(await f.call('wallet/balance',knownBack)).json()).available,10)
+})
