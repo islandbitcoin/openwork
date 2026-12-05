@@ -91,6 +91,10 @@ Refresh tasks|Actualizar tareas
 No completed work with a location yet.|Aún no hay trabajos completados con ubicación.
 Reviewer sign-in required.|Inicia sesión con la cuenta de revisión.
 Approve the request in your Nostr signer.|Aprueba la solicitud en tu aplicación de firma Nostr.
+Open another signer|Abrir otra aplicación de firma
+Use browser signer|Usar la extensión del navegador
+Nostr sign-in QR code|Código QR para iniciar sesión con Nostr
+Scan this code with a Nostr signer on another device.|Escanea este código con una aplicación de firma Nostr en otro dispositivo.
 Open Primal|Abrir Primal
 Open Primal on this phone or scan the QR with Primal on another device.|Abre Primal en este teléfono o escanea el código QR con Primal en otro dispositivo.
 Sign-in failed or expired. Use the authorized Nostr account and try again.|No se pudo iniciar sesión o la solicitud venció. Usa la cuenta Nostr autorizada e inténtalo de nuevo.

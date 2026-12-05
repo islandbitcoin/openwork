@@ -239,12 +239,23 @@ export async function showJobAdmin(root,id,{api,active}) {
    const denied=error.status===401||error.status===403;
    panel.append(icon(denied?'lock':'refresh'),blockTitle('h2',denied?'Reviewer access':'Jobs could not load'),el('p',error.message,'rv-muted'));
    if(denied){
-    const login=button('Sign in with Nostr',async()=>{
-     login.disabled=true;
-     try{await signIn(signer,status,async()=>{if(!active())return;await load();await account().catch(()=>{});});}
-     finally{login.disabled=false;}
-    },'rv-primary');
-    panel.append(login,signer,status);
+    const actions=el('div',undefined,'rv-signer-apps');
+    const login=button('Sign in with Nostr',()=>chooseSigner(true),'rv-primary');
+    actions.append(login);
+    if(window.nostr?.signEvent)actions.append(button('Use browser signer',()=>chooseSigner(false)));
+    async function chooseSigner(remoteOnly){
+     for(const control of actions.children)control.disabled=true;
+     try{
+      await signIn(signer,status,async()=>{
+       if(!active())return;
+       await load();
+       await account().catch(()=>{});
+      },{remoteOnly});
+     }finally{
+      for(const control of actions.children)control.disabled=false;
+     }
+    }
+    panel.append(actions,signer,status);
    }else{panel.append(button('Try again',()=>load(),'rv-primary'));if(id)panel.append(back());}
    body.append(panel);
   }finally{loading=false;body.removeAttribute('aria-busy');}

@@ -37,7 +37,7 @@ export function configureSignOut(button,status){
   }
  }
 }
-export async function signIn(panel,status,done,{local=false,create=false}={}){
+export async function signIn(panel,status,done,{local=false,create=false,remoteOnly=false}={}){
  const api=async(path,body)=>{const r=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error('Sign-in failed.');return r.json()}
  async function authenticate(sign){await api('session',{});const req=await api('nostr/challenge',{});await api('nostr/login',{event:await sign(req)});await done()}
  try{
@@ -49,16 +49,27 @@ export async function signIn(panel,status,done,{local=false,create=false}={}){
    return
   }
   status.textContent='Approve the request in your Nostr signer.'
-  if(window.nostr?.signEvent){await authenticate(e=>window.nostr.signEvent(e));return}
+  if(!remoteOnly&&window.nostr?.signEvent){await authenticate(e=>window.nostr.signEvent(e));return}
   const {connect}=await import('./vendor/primal/primal.js'),{renderQR}=await import('./market-qr.js'),{uri,start}=connect()
   const link=document.createElement('a'),qr=document.createElement('canvas')
   link.className='action';link.href=uri.replace(/^nostrconnect:/,'primalconnect:');link.textContent='Open Primal'
   // Listen before exposing either the QR or the deep link. Some phones suspend
   // the browser as soon as the app opens. A QR render error must not cancel mobile sign-in.
   const waiting=start()
-  panel.replaceChildren(link,qr)
+  if(remoteOnly){
+   const actions=document.createElement('div'),appLink=document.createElement('a'),hint=document.createElement('p')
+   actions.className='rv-signer-apps'
+   appLink.className='action secondary';appLink.href=uri;appLink.textContent='Open another signer'
+   qr.setAttribute('role','img');qr.setAttribute('aria-label','Nostr sign-in QR code')
+   hint.textContent='Scan this code with a Nostr signer on another device.'
+   actions.append(link,appLink)
+   panel.replaceChildren(actions,hint,qr)
+   status.textContent='Approve the request in your Nostr signer.'
+  }else{
+   panel.replaceChildren(link,qr)
+   status.textContent='Open Primal on this phone or scan the QR with Primal on another device.'
+  }
   void renderQR(qr,uri).catch(()=>qr.remove())
-  status.textContent='Open Primal on this phone or scan the QR with Primal on another device.'
   const remote=await waiting
   let timeout
   try{

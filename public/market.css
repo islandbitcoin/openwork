@@ -756,3 +756,5 @@ poster-strip { position:relative; display:block; min-width:0; padding-top:8px }
 
 .ow-review-admin .rv-earnings-setup .rv-section-title{margin-bottom:.25rem}
 .ow-review-admin .rv-earnings-setup .rv-detail-values{margin-block:.8rem}
+
+.ow-review-admin .rv-signer-apps{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem}

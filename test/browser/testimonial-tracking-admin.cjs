@@ -24,17 +24,27 @@ async function check(browser,width) {
   const page=await ctx.newPage(),errors=[]
   let tracking=fixture,status=200
   page.setDefaultTimeout(7000)
+  await page.addInitScript(()=>{
+   window.browserSignerCalls=0
+   window.nostr={signEvent:async()=>{window.browserSignerCalls++;throw new Error('Browser signer cancelled.')}}
+  })
   page.on('pageerror',e=>errors.push(e.message))
   await ctx.route('**/*',async route=>{
    const req=route.request(),url=new URL(req.url()),p=url.pathname
    if(url.origin!==origin)throw Error('Unexpected origin '+url.origin)
-   assert.equal(req.method(),'GET')
+   assert(['GET','POST'].includes(req.method()))
    if(p==='/api/nostr/status')return route.fulfill({json:{signedIn:status===200}})
    if(p==='/api/admin/jobs'){
     const id=url.searchParams.get('job')
     const response=id?{job:id===job.id?job:{...job,id,kind:'poster_job',title:'Another job'}}:overview
     return route.fulfill({status,json:status===200?{...response,testimonialTracking:tracking}:{error:status===401?'Sign in with Nostr to open the admin dashboard.':'This Nostr account does not have admin access.'}})
    }
+   if(p==='/vendor/primal/primal.js')return route.fulfill({contentType:'text/javascript',body:`
+    export function connect(){
+     return {uri:'nostrconnect://test?relay=wss%3A%2F%2Fexample.invalid&secret=fixture',start:()=>new Promise(()=>{})};
+    }
+   `});
+   if(p==='/api/session'||p==='/api/nostr/challenge')return route.fulfill({json:{}});
    const file=p==='/'?'market.html':p.slice(1)
    // Only serve the app shell and assets imported by this screen.
    assert.match(file,/^(?:[\w-]+\.(?:html|js|css)|vendor\/[\w/-]+\.(?:js|css))$/)
@@ -114,6 +124,20 @@ async function check(browser,width) {
    assert.equal(await page.getByRole('region',{name:'Worker account setup'}).count(),0)
    assert.equal(await page.getByText('Videos awaiting review now',{exact:true}).count(),0)
   }
+  await page.getByRole('button',{name:'Use browser signer'}).click()
+  await page.getByText('Sign-in failed or expired. Try again.').waitFor()
+  assert.equal(await page.evaluate(()=>window.browserSignerCalls),1)
+  await page.getByRole('button',{name:'Sign in with Nostr',exact:true}).click()
+  const qr=page.getByRole('img',{name:'Nostr sign-in QR code'})
+  await qr.waitFor()
+  assert((await page.getByRole('link',{name:'Open Primal',exact:true}).getAttribute('href')).startsWith('primalconnect:'))
+  assert((await page.getByRole('link',{name:'Open another signer',exact:true}).getAttribute('href')).startsWith('nostrconnect:'))
+  await page.waitForFunction(()=>{
+   const canvas=document.querySelector('.rv-signer canvas')
+   const pixels=canvas?.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data
+   return !!pixels&&pixels.some((channel,index)=>index%4===3&&channel===255)
+  })
+  assert.equal(await page.evaluate(()=>window.browserSignerCalls),1)
   assert.deepEqual(errors,[])
  } finally {await ctx.close()}
 }
