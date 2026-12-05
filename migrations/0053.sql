@@ -8,6 +8,11 @@ CREATE TABLE market_expired_drafts(task TEXT PRIMARY KEY REFERENCES market_tasks
 CREATE TRIGGER prevent_expired_draft_deposits BEFORE INSERT ON market_deposits
 WHEN EXISTS(SELECT 1 FROM market_expired_drafts WHERE task=NEW.task)
 BEGIN SELECT RAISE(ABORT,'draft expired'); END;
+-- Drafts saved before this migration never saw the seven-day notice. Their seven
+-- days count from the moment this file is applied: a draft expires only when both
+-- its creation and this start time are older than seven days. One row, never updated.
+CREATE TABLE market_draft_expiry_start(id INTEGER PRIMARY KEY CHECK(id=1),at INTEGER NOT NULL);
+INSERT INTO market_draft_expiry_start(id,at) VALUES(1,unixepoch()*1000);
 ALTER TABLE market_file_staging ADD COLUMN owner TEXT REFERENCES workers(id);
 ALTER TABLE market_file_staging ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
 

@@ -128,7 +128,7 @@ test('expired unbilled drafts release storage while an issued invoice retains it
  const first=await (await post({...draft(),file:attachment},bytes)).json()
  const second=await (await post({...draft(),file:attachment},bytes)).json()
  assert.equal((await (await paid('a','/'+second.id+'/checkout')).json()).status,'unpaid')
- d.exec('UPDATE market_tasks SET created=1')
+ d.exec('UPDATE market_tasks SET created=1;UPDATE market_draft_expiry_start SET at=1')
  // Leave the existing invoice outside this cron batch. This test never contacts a mint.
  d.prepare('INSERT INTO market_sync VALUES(?,?)').run(second.id,Date.now()+60000)
  await syncMarketplace(env)
@@ -209,7 +209,7 @@ test('a draft with a deposit never expires, an expired draft takes no deposit, a
   d.prepare("UPDATE market_deposits SET state='funded' WHERE task=?").run(t)
  }
  assert.equal(d.prepare("SELECT count(*) n FROM market_tasks WHERE state='published'").get().n,2)
- d.exec('UPDATE market_tasks SET created=1')
+ d.exec('UPDATE market_tasks SET created=1;UPDATE market_draft_expiry_start SET at=1')
  d.prepare('INSERT INTO market_sync VALUES(?,?)').run(billed,Date.now()+60000)
  await syncMarketplace(env)
  const expired=d.prepare('SELECT task FROM market_expired_drafts').all().map(r=>r.task)
@@ -221,4 +221,26 @@ test('a draft with a deposit never expires, an expired draft takes no deposit, a
  await assert.rejects(paid('a','/'+plain+'/checkout'),{status:410})
  // A fresh draft is untouched.
  const fresh=await id();await syncMarketplace(env);assert(objects.has(objectKey(fresh)))
+})
+
+test('drafts saved before the migration get seven days from the migration, in both storage formats',async()=>{
+ const {post,d,objects,call,env}=await fixture(),b=Buffer.from('old brief')
+ const r2=(await(await post({...draft(),file:file('o.txt','text/plain',b)},b)).json()).id
+ const row=(await(await send(call,legacy(b))).json()).id
+ // Both drafts look a year old, but the migration ran just now.
+ d.exec('UPDATE market_tasks SET created=1')
+ await syncMarketplace(env)
+ assert.equal(d.prepare('SELECT count(*) n FROM market_expired_drafts').get().n,0)
+ assert(objects.has(objectKey(r2)));assert.equal(used(d,'a'),2*b.length)
+ // One minute short of seven days after the migration: still kept.
+ d.prepare('UPDATE market_draft_expiry_start SET at=?').run(Date.now()-7*86400000+60000)
+ await syncMarketplace(env)
+ assert.equal(d.prepare('SELECT count(*) n FROM market_expired_drafts').get().n,0)
+ // Seven days after the migration: both expire and release their bytes.
+ d.prepare('UPDATE market_draft_expiry_start SET at=?').run(Date.now()-7*86400000-60000)
+ await syncMarketplace(env)
+ assert.deepEqual(d.prepare('SELECT task FROM market_expired_drafts ORDER BY task').all().map(x=>x.task),[r2,row].sort())
+ assert(!objects.has(objectKey(r2)))
+ assert.equal(d.prepare('SELECT attachment FROM market_tasks WHERE id=?').get(row).attachment,null)
+ assert.equal(used(d,'a'),0)
 })
