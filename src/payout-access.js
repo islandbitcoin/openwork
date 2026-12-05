@@ -1,7 +1,8 @@
 // Payout key binding (audit H1). A withdrawal needs a personal sign-in with
 // exactly the worker's enrolled payout key (workers.payout_pubkey, migration
 // 0054) inside the last five minutes. A personal sign-in grant lasts eight hours
-// (src/reviewer.js), so a grant that ends more than 7h55m from now is fresh.
+// (SIGN_IN_GRANT_MS, which src/reviewer.js sets), so a grant that ends more than
+// 7h55m from now is fresh.
 // Sign-out and recovery set until_ms=0, so they also end this check.
 export const PAYOUT_SIGN_IN_MS = 5 * 60000
 export const SIGN_IN_GRANT_MS = 8 * 3600000

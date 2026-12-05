@@ -1,5 +1,6 @@
 import {bech32} from '@scure/base'
 import {schnorr} from '@noble/curves/secp256k1.js'
+import {SIGN_IN_GRANT_MS} from './payout-access.js'
 const hex=b=>Array.from(b,n=>n.toString(16).padStart(2,'0')).join('')
 export function reviewerKey(npub){
  try{const {prefix,words}=bech32.decode(npub),bytes=bech32.fromWords(words);return prefix==='npub'&&bytes.length===32?hex(bytes):null}catch{return null}
@@ -42,7 +43,7 @@ export async function reviewerLogin({db,id,npub,scope,op,req,now,fail,body,json,
  const digest=await hash(JSON.stringify([0,key,e.created_at,e.kind,e.tags,'']))
  let ok=false;try{ok=e.id===digest&&/^[0-9a-f]{128}$/.test(e.sig)&&schnorr.verify(BufferFree(e.sig),BufferFree(digest),BufferFree(key))}catch{}
  if(!ok)fail(403,'Signature does not match the reviewer.')
- const r=await db.prepare(`UPDATE ${table} SET nonce=NULL,pubkey=?,until_ms=? WHERE worker=? AND nonce=? AND deadline>?`).bind(key,now+8*3600000,id,row.nonce,Date.now()).run()
+ const r=await db.prepare(`UPDATE ${table} SET nonce=NULL,pubkey=?,until_ms=? WHERE worker=? AND nonce=? AND deadline>?`).bind(key,now+SIGN_IN_GRANT_MS,id,row.nonce,Date.now()).run()
  if(!r.meta.changes)fail(403,'Sign-in expired. Try again.')
  return json(personal?{signedIn:true}:{reviewer:true})
 }
