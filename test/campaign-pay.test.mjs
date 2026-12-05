@@ -31,7 +31,7 @@ test('operator activation frozen, existing liabilities and fees counted, no refi
  assert.equal(d.prepare('SELECT fees FROM wallet_pool').get().fees,180);assert.equal(d.prepare('SELECT count(*) n FROM bundle_deposits').get().n,0)
 })
 test('actual cryptographic mock issuance funds 50 independent dollar credits, no unapproved credit or repeated earn',async()=>{
- const w=new Fake(),{d,db}=await dbFixture(w),env={DB:db,WALLET_KEY:'f3'.repeat(32),CAMPAIGN_ENABLED:'1'},o={now:()=>w.now,fetcher:exchange(w.now),walletFactory:()=>w}
+ const w=new Fake(),{d,db}=await dbFixture(w),env={DB:db,WALLET_KEY:'f3'.repeat(32),CAMPAIGN_ENABLED:'1',LIVE_PAYMENTS:'on'},o={now:()=>w.now,fetcher:exchange(w.now),walletFactory:()=>w}
  await activateWalletLimit(env,o)
  const x=await campaignCheckout(env,{...o,create:true});assert.equal(x.status,'unpaid');assert.equal(x.unitSats,1280);assert.equal(x.totalSats,76800);assert.equal(x.campaignSats,64000);assert.equal(x.demoSats,1280);assert.equal(x.feeSats,11520)
  const again=await campaignCheckout(env,{...o,create:true,fetcher:()=>{throw Error('frozen quote')}});assert.equal(again.invoice,x.invoice);assert.equal(w.n,1)
@@ -87,7 +87,7 @@ test('actual cryptographic mock issuance funds 50 independent dollar credits, no
 
 })
 test('campaign invoice never reaches the caller if historical rewards and fees leave insufficient room',async()=>{
- const w=new Fake(),{d,db}=await dbFixture(w),env={DB:db,WALLET_KEY:'f3'.repeat(32),CAMPAIGN_ENABLED:'1'}
+ const w=new Fake(),{d,db}=await dbFixture(w),env={DB:db,WALLET_KEY:'f3'.repeat(32),CAMPAIGN_ENABLED:'1',LIVE_PAYMENTS:'on'}
  const o={now:()=>w.now,fetcher:exchange(w.now),walletFactory:()=>w}
  const {cap}=await activateWalletLimit(env,o)
  const fee=d.prepare('INSERT INTO network_fee_reserves VALUES(?,?)')
@@ -100,4 +100,20 @@ test('campaign invoice never reaches the caller if historical rewards and fees l
  assert.throws(()=>fee.run('overflow',1),/lifetime fee cap/)
  d.prepare("UPDATE missions SET budget=99 WHERE id='place'").run()
  assert.throws(()=>d.exec("INSERT INTO submissions(id,worker,mission,amount,stamp,body,hash) VALUES('s','a','place',10,1,'{}','unique')"),/lifetime reward cap/)
+})
+test('bundle checkout is refused while payments are switched off; an existing invoice still syncs and settles',async()=>{
+ const w=new Fake(),{d,db}=await dbFixture(w),env={DB:db,WALLET_KEY:'f3'.repeat(32),CAMPAIGN_ENABLED:'1',LIVE_PAYMENTS:'on'},o={now:()=>w.now,fetcher:exchange(w.now),walletFactory:()=>w}
+ await activateWalletLimit(env,o)
+ const rows=()=>d.prepare('SELECT (SELECT count(*) FROM bundle_price)+(SELECT count(*) FROM bundle_deposits) n').get().n
+ for(const LIVE_PAYMENTS of [undefined,'off','','ON']){
+  await assert.rejects(campaignCheckout({...env,LIVE_PAYMENTS},{...o,create:true}),e=>e.status===503&&/switched off/.test(e.message))
+  assert.equal(rows(),0);assert.equal(w.n,0)
+ }
+ // The switch alone decides: an empty fee pool does not block the funding that refills it.
+ d.prepare('UPDATE wallet_pool SET fees=0 WHERE id=1').run()
+ env.LIVE_PAYMENTS='pilot'
+ const x=await campaignCheckout(env,{...o,create:true});assert.equal(x.status,'unpaid');assert.ok(x.invoice)
+ env.LIVE_PAYMENTS='off'
+ assert.equal((await campaignCheckout(env,{...o,create:true})).invoice,x.invoice);assert.equal(w.n,1)
+ w.quotes.get('q1').state='PAID';assert.equal((await campaignCheckout(env,o)).status,'funded')
 })

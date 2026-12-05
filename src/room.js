@@ -4,11 +4,15 @@ import {readPosterCapture} from './posters.js'
 import {locationResult} from '../public/venue.js'
 import {judgePoster} from './poster-vision.js'
 import {rewardSettlements} from './reward-settlements.js'
+import {paymentsOn,PAYMENTS_OFF} from './payout-access.js'
 const fail=(code,text)=>{throw Object.assign(Error(text),{status:code})}
 const q=(db,sql,...a)=>a.length?db.prepare(sql).bind(...a):db.prepare(sql)
 const ttl=15*60000
 export async function roomFunding(env,create=false,options={}){
- const db=env.DB,read=()=>q(db,'SELECT * FROM room_price').first();let p=await read();
+ const db=env.DB,read=()=>q(db,'SELECT * FROM room_price').first()
+ // A NEW room invoice needs payments switched on. An existing one keeps syncing.
+ if(create&&!paymentsOn(env)&&!await q(db,"SELECT 1 FROM room_deposits WHERE task='room-posters-25-v1'").first())fail(503,PAYMENTS_OFF)
+ let p=await read();
  if(create&&!p){const r=await campaignRate(options);await q(db,'INSERT INTO room_price VALUES(1,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING id',r.stamp,r.coinAt,r.krakenAt,r.c,r.k,r.unitSats,25*r.unitSats+1600).first();p=await read()}
  if(!p)return {status:'unfunded'};
  const res=await lockedDeposit(env,'room-posters-25-v1',p.total_sats,{...options,create,unitSats:p.unit_sats})

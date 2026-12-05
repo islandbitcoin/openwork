@@ -9,7 +9,7 @@ const migration=readFileSync(new URL('../migrations/0034.sql',import.meta.url),'
 
 test('0034 carries operator commitments, invoice journals, proofs, credits and dependent rows across a populated migration',async()=>{
  const w=new Fake(),{d,db}=await dbFixture(w,{through:'0033.sql'})
- const env={DB:db,WALLET_KEY:'f3'.repeat(32),CAMPAIGN_ENABLED:'1'}
+ const env={DB:db,WALLET_KEY:'f3'.repeat(32),CAMPAIGN_ENABLED:'1',LIVE_PAYMENTS:'on'}
  const options={now:()=>w.now,walletFactory:()=>w,fetcher:exchange(w.now)}
  const {cap}=await activateWalletLimit(env,options)
  await campaignCheckout(env,{...options,create:true})

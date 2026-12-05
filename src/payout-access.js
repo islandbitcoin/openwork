@@ -13,13 +13,22 @@ export const MIN_FEE_POOL_AT_CHECKOUT = 64
 // Claims and campaign funding need only a non-empty fee pool, as before.
 export const MIN_FEE_POOL = 1
 
+// The payments switch alone, failing closed on a missing value. Campaign bundle
+// checkout and room funding check only this, not full readiness: their funding is
+// what refills the fee pool, so requiring a full pool first would lock it empty.
+export function paymentsOn(env) {
+  return ['pilot', 'on'].includes(env?.LIVE_PAYMENTS)
+}
+
+export const PAYMENTS_OFF = 'Payments are switched off. Try again later.'
+
 // Readiness: payments live, a funded launch wallet, at least one unspent proof,
 // a fee pool of at least `minFees`, and remaining lifetime capacity
 // (lifetime_limit - lifetime_committed) of at least `capacity` sats.
 // With {reward} (checkout), capacity must cover the job's reward and the pool
 // must cover one maximum fee hold. Without it, capacity must be above zero.
 export async function payoutsReady(env, {reward} = {}) {
-  if (!['pilot', 'on'].includes(env?.LIVE_PAYMENTS)) return false
+  if (!paymentsOn(env)) return false
   const checkout = reward !== undefined
   if (checkout && (!Number.isSafeInteger(reward) || reward < 1)) return false
   const capacity = checkout ? reward : 1

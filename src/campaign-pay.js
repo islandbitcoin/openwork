@@ -1,6 +1,6 @@
 // Operator activation is explicit. No flag, rate polling or requester payment tops up the wallet.
 import {lockedDeposit} from './market-pay.js'
-import {payoutsReady,isReady} from './payout-access.js'
+import {payoutsReady,isReady,paymentsOn,PAYMENTS_OFF} from './payout-access.js'
 const ID='venue-caracas-60-v1'
 const priceFeeds=['https://api.exchange.coinbase.com/products/BTC-USD/ticker','https://api.kraken.com/0/public/Trades?pair=XBTUSD&count=1']
 const problem=(msg,status=503)=>{throw Object.assign(new Error(msg),{status})}
@@ -63,6 +63,8 @@ export async function campaignCheckout(env,{create=false,walletFactory,now=Date.
  let issuer=false
  if(b.totalSats===null){
   if(env.CAMPAIGN_ENABLED!=='1')problem('Checkout is disabled.')
+  // A NEW bundle invoice needs payments switched on. An existing one keeps syncing.
+  if(!paymentsOn(env))problem(PAYMENTS_OFF)
   const db=env.DB
   if(!await db.prepare('SELECT cap FROM wallet_limits WHERE id=1').first())problem('Activate the spending ceiling first.')
   const p=await campaignRate({now,fetcher})

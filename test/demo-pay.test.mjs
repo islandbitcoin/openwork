@@ -5,7 +5,7 @@ import {dbFixture,exchange} from './helpers/campaign-ledger.mjs'
 import {activateWalletLimit,campaignCheckout,fundingState} from '../src/campaign-pay.js'
 import {demoFundingState,demoCheckout,demoCredit} from '../src/demo-pay.js'
 async function setup(){
- const w=new Fake(),{db,d}=await dbFixture(w,{through:'0014.sql'}),env={DB:db,CAMPAIGN_ENABLED:'1',WALLET_KEY:'f3'.repeat(32)}
+ const w=new Fake(),{db,d}=await dbFixture(w,{through:'0014.sql'}),env={DB:db,CAMPAIGN_ENABLED:'1',LIVE_PAYMENTS:'on',WALLET_KEY:'f3'.repeat(32)}
  const o={now:()=>w.now,walletFactory:()=>w,fetcher:exchange(w.now)}
  // Stub the venue verifier's private winner journal. Unlike 0015, the stub admits multiple
  // winners deliberately so this test checks the independent money-side global limit.
