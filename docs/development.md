@@ -28,6 +28,12 @@ The sample [Worker configuration](../wrangler.jsonc) contains a placeholder data
 
 Workers withdraw by scanning or pasting a Lightning invoice. A fixed-amount invoice can use part or all of the available balance. Amountless invoices depend on mint support. Use a fixed-amount invoice with Forge.
 
+### Pausing work and stopping payouts
+
+Pausing work at the front (`OPEN_FOR_WORK` set to anything but `yes` in the [front configuration](../front/wrangler.jsonc)) stops new paid work only. Sign-in, balances, withdrawals and recovery stay open, so workers can still take out what they earned. The switch that stops payouts is `LIVE_PAYMENTS` on the Worker: set it to `off` and withdrawals stop while earned balances stay in place.
+
+A front pause does not stop the poster campaign clock. While `CAMPAIGN_ENABLED` is `1`, reviewers cannot reach the review route through a paused front, yet the 14-day review deadline keeps running, and pending entries past it are rejected unpaid with their photo and location removed. Setting `CAMPAIGN_ENABLED` to `0` stops that rejection during the pause, but the deadline counts from upload, so entries older than 14 days are rejected on the first scheduled run after the campaign is switched back on. Before a long pause, clear the pending review queue.
+
 ## Review video testimonials
 
 Leo can open [Review testimonials](https://brain.openwork.works/#testimonial-reviews) directly or find it under **You** after signing in with Primal. Each pending submission has a private video player. **Approve and credit** adds the prepaid reward to the worker’s Earnings once. **Decline** asks for confirmation and releases the spot. Open **Approved** to replay an approved video and see which worker received the credit and how many sats went into their Earnings. Workers who keep their name private appear under an anonymous label. Replaying a video leaves the credit unchanged. Both decisions keep the video private. Publication requires separate permission from the worker.
