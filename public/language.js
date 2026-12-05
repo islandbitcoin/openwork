@@ -940,6 +940,12 @@ Your Lightning provider currently accepts invoices up to {n} sats.|Tu proveedor 
 Your Lightning provider currently requires at least {n} sats.|Tu proveedor de Lightning exige actualmente un mínimo de {n} sats.
 Lightning invoices are temporarily unavailable. Your task is saved.|Las facturas Lightning no están disponibles por el momento. Tu tarea está guardada.
 Withdrawals are temporarily unavailable. Try again later.|Los retiros no están disponibles por ahora. Inténtalo más tarde.
+Confirm your account to withdraw|Confirma tu cuenta para retirar
+Sign with the Nostr account linked to your earnings. The first account you confirm becomes the only one that can withdraw them.|Firma con la cuenta de Nostr vinculada a tus ganancias. La primera cuenta que confirmes será la única que podrá retirarlas.
+Confirm on this device|Confirmar en este dispositivo
+Use a Nostr signer|Usar una aplicación de Nostr
+Use the Nostr account linked to your earnings.|Usa la cuenta de Nostr vinculada a tus ganancias.
+Sign again with the Nostr account linked to your earnings.|Vuelve a firmar con la cuenta de Nostr vinculada a tus ganancias.
 Checking checkout…|Comprobando la disponibilidad del pago…
 Preparing checkout…|Preparando el pago…
 Checkout status is unavailable. Your draft stays here.|No se pudo comprobar la disponibilidad del pago. Tu borrador sigue aquí.

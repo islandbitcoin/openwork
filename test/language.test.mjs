@@ -51,3 +51,14 @@ test('Uncertain poster guidance and retry instructions switch in both languages'
   const en=translate(es,'en');assert.notEqual(en,es);assert.equal(translate(en,'es'),es)
  }
 })
+
+test('the withdrawal key confirmation switches in both languages',()=>{
+ for(const [en,es] of [
+  ['Confirm your account to withdraw','Confirma tu cuenta para retirar'],
+  ['Sign with the Nostr account linked to your earnings. The first account you confirm becomes the only one that can withdraw them.','Firma con la cuenta de Nostr vinculada a tus ganancias. La primera cuenta que confirmes será la única que podrá retirarlas.'],
+  ['Confirm on this device','Confirmar en este dispositivo'],
+  ['Use a Nostr signer','Usar una aplicación de Nostr'],
+  ['Use the Nostr account linked to your earnings.','Usa la cuenta de Nostr vinculada a tus ganancias.'],
+  ['Sign again with the Nostr account linked to your earnings.','Vuelve a firmar con la cuenta de Nostr vinculada a tus ganancias.']
+ ]){assert.equal(translate(en,'es'),es);assert.equal(translate(es,'en'),en)}
+})
