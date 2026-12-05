@@ -38,10 +38,14 @@ async function fixture(){
  const env={DB:db,WALLET_KEY:'f3'.repeat(32),CAMPAIGN_ENABLED:'1',LIVE_PAYMENTS:'off',
   CARACAS_REVIEWER_NPUB:npub(keys.leo),CARACAS_ADDITIONAL_REVIEWER_NPUB:npub(keys.poster),WORLD_MAP_REVIEWER_NPUB:npub(keys.world)}
  const options={now:()=>mint.now,fetcher:exchange(mint.now),walletFactory:()=>mint}
+ // Step D: campaign checkout needs payments on. Fund with payments on, then switch
+ // them off again so the browser checks run against the same state as before.
+ env.LIVE_PAYMENTS='on'
  await activateWalletLimit(env,options)
  await campaignCheckout(env,{...options,create:true})
  mint.quotes.get('q1').state='PAID'
  assert.equal((await campaignCheckout(env,options)).status,'funded')
+ env.LIVE_PAYMENTS='off'
  const sample=jpeg.encode({width:2,height:2,data:Buffer.alloc(16,100)}).data
  const insert=d.prepare('INSERT INTO caracas_captures(id,worker,state,lat,lng,taken,uploaded,digest,ai_consent,jpeg) VALUES(?,?,?,?,?,1,1,?,1,?)')
  for(const [id,who,lat,lng,state] of [['11111111-1111-4111-8111-111111111111','a',10.48123,-66.91123,'approved'],['22222222-2222-4222-8222-222222222222','b',8.12123,-63.54123,'approved'],['33333333-3333-4333-8333-333333333333','a',10.23,-69.25,'review']]){
@@ -277,6 +281,16 @@ async function testLocalAccounts(browser,engine,origin,d){
   assert.match(first.pubkey,/^[a-f0-9]{64}$/)
   await page.getByText('10 sats available',{exact:true}).waitFor()
   await page.getByRole('button',{name:'Scan invoice'}).waitFor()
+  // Audit H1: the first personal sign-in enrolled this key. A sign-in older than five
+  // minutes shows the confirm step instead of the withdraw form until the key signs again.
+  assert.equal(d.prepare('SELECT payout_pubkey FROM workers WHERE id=?').get(worker).payout_pubkey,first.pubkey)
+  d.prepare('UPDATE nostr_login SET until_ms=? WHERE worker=?').run(Date.now()+8*3600000-6*60000,worker)
+  await page.reload()
+  await page.getByRole('heading',{name:'Confirm your account to withdraw'}).waitFor()
+  assert.equal(await page.getByRole('button',{name:'Scan invoice'}).count(),0)
+  await page.getByRole('button',{name:'Confirm on this device',exact:true}).click()
+  await page.getByRole('button',{name:'Scan invoice'}).waitFor()
+  assert.equal(await page.getByRole('heading',{name:'Confirm your account to withdraw'}).count(),0)
 
   d.prepare('UPDATE nostr_login SET until_ms=0 WHERE worker=?').run(first.worker)
   await page.reload()
@@ -345,6 +359,9 @@ async function testLocalAccounts(browser,engine,origin,d){
    assert.equal(d.prepare('SELECT recovery_hash FROM workers WHERE id=?').get(legacy).recovery_hash,null)
    await p.getByRole('button',{name:'Create account',exact:true}).click()
    await p.getByText('10 sats available',{exact:true}).waitFor()
+   // A legacy worker with no key on record enrolls with this first sign-in and can withdraw.
+   await p.getByRole('button',{name:'Scan invoice'}).waitFor()
+   assert.equal(d.prepare('SELECT payout_pubkey FROM workers WHERE id=?').get(legacy).payout_pubkey,d.prepare('SELECT pubkey FROM nostr_login WHERE worker=?').get(legacy).pubkey)
    const stale=p.getByText('Your old recovery code and backup file no longer work. Save a new one now.',{exact:true})
    await stale.waitFor()
    await p.getByRole('button',{name:'Save a recovery code',exact:true}).click()
