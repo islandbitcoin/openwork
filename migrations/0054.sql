@@ -3,15 +3,12 @@
 -- names the one Nostr key that may authorize a withdrawal of it.
 ALTER TABLE workers ADD COLUMN payout_pubkey TEXT;
 
--- One-time backfill from the signer already on record: the personal sign-in,
--- else the task-map reviewer sign-in. Migration 0052 keeps pubkey when it
--- signs a worker out (UPDATE, not DELETE), so recovered workers keep theirs.
--- Campaign reviewer sign-ins (reviewer_login) are not used. Workers with no
--- signer on record stay NULL and enroll on their first personal sign-in.
-UPDATE workers SET payout_pubkey=coalesce(
- (SELECT pubkey FROM nostr_login WHERE worker=workers.id),
- (SELECT pubkey FROM map_reviewer_login WHERE worker=workers.id)
-);
+-- One-time backfill from the personal signer already on record. Migration 0052
+-- keeps pubkey when it signs a worker out (UPDATE, not DELETE), so recovered
+-- workers keep theirs. Only a personal sign-in enrolls (owner's rule), so
+-- reviewer sign-ins (map_reviewer_login, reviewer_login) are not used. Workers
+-- with no personal signer on record stay NULL and enroll on their first one.
+UPDATE workers SET payout_pubkey=(SELECT pubkey FROM nostr_login WHERE worker=workers.id);
 
 -- An enrolled key never changes: no code path and no direct UPDATE.
 -- Changing an enrolled key is out of scope; it needs a new migration.

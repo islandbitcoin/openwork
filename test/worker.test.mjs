@@ -335,7 +335,7 @@ test('an enrolled payout key cannot be changed by any code path or by a direct U
  assert.equal(available(f,id),10)
 })
 
-test('migration 0054 backfills each payout key from the signer already on record',()=>{
+test('migration 0054 backfills each payout key from the personal signer already on record',()=>{
  const db=new DatabaseSync(':memory:'),files=fs.readdirSync(new URL('../migrations',import.meta.url)).filter(x=>x.endsWith('.sql')).sort()
  assert.ok(files.includes('0054.sql'))
  const run=f=>db.exec(fs.readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'))
@@ -352,9 +352,10 @@ test('migration 0054 backfills each payout key from the signer already on record
  sign('map_reviewer_login','challenge',k('9'))
  run('0054.sql')
  const got=Object.fromEntries(db.prepare('SELECT id,payout_pubkey FROM workers').all().map(r=>[r.id,r.payout_pubkey]))
- assert.deepEqual(got,{personal:k('a'),map:k('b'),both:k('c'),none:null,campaign:null,signedout:k('f'),challenge:k('9')})
+ // A map reviewer sign-in is not a personal sign-in: those workers enroll on their first personal one.
+ assert.deepEqual(got,{personal:k('a'),map:null,both:k('c'),none:null,campaign:null,signedout:k('f'),challenge:null})
  // The backfilled key is held by the guard like any enrolled key.
- assert.throws(()=>db.prepare("UPDATE workers SET payout_pubkey=? WHERE id='map'").run(k('1')),/payout key already enrolled/)
+ assert.throws(()=>db.prepare("UPDATE workers SET payout_pubkey=? WHERE id='personal'").run(k('1')),/payout key already enrolled/)
  // After the migration, a map reviewer sign-in no longer enrolls; a personal sign-in does.
  sign('map_reviewer_login','none',k('2'))
  db.prepare("UPDATE map_reviewer_login SET pubkey=? WHERE worker='none'").run(k('2'))
