@@ -1,10 +1,15 @@
 import {lockedDeposit} from './market-pay.js'
+import {payoutsReady,isReady} from './payout-access.js'
 import {readPosterCapture} from './posters.js'
 import {judgePoster} from './poster-vision.js'
 import {locationResult} from '../public/venue.js'
 export async function testerFunding(env,options={}){
  const p=await env.DB.prepare('SELECT unit FROM tester_price WHERE id=1').first()
- if(p)return lockedDeposit(env,'private-venue-ten-v1',10*p.unit,{...options,create:true,unitSats:p.unit})
+ if(!p)return
+ // H3: a NEW tester invoice waits for a working withdrawal route (fails closed),
+ // as testimonial funding does. An invoice that already exists keeps syncing.
+ if(!await env.DB.prepare("SELECT 1 FROM tester_deposit WHERE task='private-venue-ten-v1'").first()&&!await isReady(()=>payoutsReady(env)))return
+ return lockedDeposit(env,'private-venue-ten-v1',10*p.unit,{...options,create:true,unitSats:p.unit})
 }
 export async function privateVenue(req,env,{id,json,fail,body,hash},judge=judgePoster){
  const db=env.DB,op=new URL(req.url).pathname.split('/').pop()
