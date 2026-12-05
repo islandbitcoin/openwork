@@ -74,7 +74,7 @@ async function serve(env){
   if(p.startsWith('/api/')){
    const chunks=[];for await(const b of req)chunks.push(b)
    const method=req.method
-   if(method!=='GET')assert(['POST /api/session','POST /api/nostr/challenge','POST /api/nostr/login','POST /api/caracas/review','POST /api/impressions/review'].includes(method+' '+p),'unexpected write '+method+' '+p)
+   if(method!=='GET')assert(['POST /api/session','POST /api/nostr/challenge','POST /api/nostr/login','POST /api/caracas/review','POST /api/impressions/review','POST /api/recovery/save','POST /api/recovery/restore'].includes(method+' '+p),'unexpected write '+method+' '+p)
    const response=await worker.fetch(new Request(url,{method,headers:{...req.headers,'x-ow-work-enabled':'yes'},body:chunks.length?Buffer.concat(chunks):undefined}),env)
    res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));return
   }
@@ -255,11 +255,62 @@ async function testReviewerInbox(browser,engine,origin,d){
  }finally{await ctx.close()}
 }
 
+async function testLocalAccounts(browser,engine,origin,d){
+ const ctx=await browser.newContext({...pw.devices[profiles[engine].device],locale:'en-US',ignoreHTTPSErrors:true})
+ try{
+  const page=await ctx.newPage(),captured=[]
+  page.setDefaultTimeout(10000)
+  page.on('request',r=>{if(r.method()==='POST')captured.push(r.postData()||'')})
+  await page.goto(origin+'/league#you')
+  await page.getByRole('button',{name:'Create account',exact:true}).click()
+  await page.getByRole('button',{name:'Save account backup'}).waitFor()
+  const first=d.prepare('SELECT worker,pubkey FROM nostr_login WHERE pubkey IS NOT NULL ORDER BY rowid DESC LIMIT 1').get()
+  assert.match(first.pubkey,/^[a-f0-9]{64}$/)
+  d.prepare("INSERT INTO submissions(id,worker,mission,amount,stamp,body,hash) SELECT 'signup-legacy-fixture',?,id,reward,1,'{}','signup-legacy-fixture' FROM missions WHERE id='place'").run(first.worker)
+  d.exec("UPDATE submissions SET state='accepted' WHERE id='signup-legacy-fixture'")
+  await page.goto(origin+'/league#earnings')
+  await page.getByText('10 sats available',{exact:true}).waitFor()
+  await page.getByRole('button',{name:'Scan invoice'}).waitFor()
+
+  d.prepare('UPDATE nostr_login SET until_ms=0 WHERE worker=?').run(first.worker)
+  await page.reload()
+  await page.getByRole('button',{name:'Continue on this device'}).click()
+  await page.getByRole('button',{name:'Save account backup'}).waitFor()
+  assert.equal(d.prepare('SELECT pubkey FROM nostr_login WHERE worker=?').get(first.worker).pubkey,first.pubkey)
+  assert(captured.some(body=>body.includes(first.pubkey)))
+  assert(!captured.some(body=>body.includes('nsec1')||body.includes('ciphertext')))
+  await page.getByRole('button',{name:'Save account backup'}).click()
+  const [download]=await Promise.all([page.waitForEvent('download',{timeout:10000}),page.getByRole('link',{name:'Download private backup'}).click()])
+  const buffer=await fs.readFile(await download.path())
+  const backup=JSON.parse(buffer)
+  assert.match(backup.secret,/^nsec1/)
+  const restored=await browser.newContext({...pw.devices[profiles[engine].device],locale:'en-US',ignoreHTTPSErrors:true})
+  try{
+   const other=await restored.newPage()
+   await other.goto(origin+'/league#you')
+   await other.getByText('Recover my worker account',{exact:true}).click()
+   await other.getByLabel('Open a private account backup').setInputFiles({name:'openwork-private-account.json',mimeType:'application/json',buffer})
+   await other.getByLabel('Recovery code',{exact:true}).waitFor()
+   await other.waitForFunction(()=>document.activeElement?.textContent==='Restore')
+   await other.getByRole('button',{name:'Restore',exact:true}).click()
+   await other.getByText('10 sats available',{exact:true}).waitFor()
+   d.prepare('UPDATE nostr_login SET until_ms=0 WHERE worker=?').run(first.worker)
+   await other.reload()
+   await other.getByRole('button',{name:'Continue on this device'}).click()
+   await other.getByRole('button',{name:'Save account backup'}).waitFor()
+   assert.equal(d.prepare('SELECT pubkey FROM nostr_login WHERE worker=?').get(first.worker).pubkey,first.pubkey)
+   await other.getByText('10 sats available',{exact:true}).waitFor()
+  }finally{await restored.close()}
+  console.log(engine+' one-click Nostr creation, device sign-in, backup restoration and access to existing earnings PASS')
+ }finally{await ctx.close()}
+}
+
 for(const engine of (process.env.MAP_ENGINES||'webkit,chromium').split(',')){
  const {env,d}=await fixture(),server=await serve(env)
  try{
   const browser=await pw[engine].launch({headless:true,executablePath:process.env[engine.toUpperCase()+'_BIN']})
   try{
+   if(process.argv.includes('--local-accounts')){await testLocalAccounts(browser,engine,server.origin,d);continue}
    if(process.argv.includes('--testimonials')){await testTestimonialReview({browser,engine,device:pw.devices[profiles[engine].device],locale:profiles[engine].locale,origin:server.origin,d,sign:event=>sign(event,keys.leo)});continue}
    for(const viaHeader of [false,true]){
     const device=viaHeader&&engine==='chromium'?'Desktop Chrome':profiles[engine].device

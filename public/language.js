@@ -21,6 +21,15 @@ Play testimonial|Reproducir testimonio
 Automatic captions|Subtítulos automáticos
 Automatic captions in the spoken language.|Subtítulos automáticos en el idioma del video.
 Captions are not ready yet.|Los subtítulos aún no están listos.
+Create account|Crear cuenta
+Continue on this device|Continuar en este dispositivo
+Download private backup|Descargar copia de seguridad privada
+Save account backup|Guardar copia de seguridad de la cuenta
+Open a private account backup|Abrir una copia de seguridad privada
+Invalid account backup.|La copia de seguridad no es válida.
+Use a different browser to restore this account.|Usa otro navegador para recuperar esta cuenta.
+Keep this file private. It can be used to access your account and earnings.|Mantén este archivo en privado. Permite acceder a tu cuenta y a tus ganancias.
+This device has no OpenWork account key.|Este dispositivo no tiene una clave de cuenta de OpenWork.
 No speech was detected in this video.|No se detectaron voces en este video.
 Captions are unavailable.|Los subtítulos no están disponibles.
 Can’t play this video here?|¿No se reproduce el vídeo aquí?

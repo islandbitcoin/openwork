@@ -7,6 +7,7 @@ The [MIT License](LICENSE) covers the OpenWork application and its documentation
 | Leaflet | [BSD 2-Clause license](public/vendor/leaflet/LICENSE.txt) |
 | jsQR | [Apache License 2.0](public/vendor/jsqr/LICENSE) |
 | QR code generation and dijkstrajs | [Bundled MIT notices](public/market-qr-LICENSE.txt) |
+| In-app Nostr signer | Noble Curves, Noble Hashes and Scure Base under MIT. License notices are bundled in [nostr-signer.js](public/vendor/nostr-signer.js). |
 | Nostr signer | [nostr-tools Unlicense](public/vendor/primal/LICENSE) and [bundled dependency notices](public/vendor/primal/DEPENDENCY-LICENSES.txt) |
 | Geist typeface | [SIL Open Font License 1.1](public/about/media/Geist-OFL.txt) |
 | Caracas streets, municipal boundaries and the Gran Roque coastline | OpenStreetMap contributors and the geoBoundaries source data, under ODbL 1.0. See [map sources](public/poster-map-sources.txt) and [boundary attribution](public/caracas-boundary-license.txt). |

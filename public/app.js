@@ -72,6 +72,30 @@ function you(me,afterTier=()=>{}){
  for(const x of me.skills){const r=node('div',undefined,'line skill'),l=node('span');l.append(node('b',x.name),node('small',x.what));r.append(l,node('span',x.earned?'✓ Earned':x.open?x.count+' / '+x.need:'Soon','tag'));k.append(r)}
  const posted=me.posted.drafts+me.posted.live+me.posted.completed;if(posted){const p=box();p.append(node('h2','Your posts'),node('p',me.posted.live+' live · '+me.posted.completed+' completed · '+me.posted.drafts+' unpaid drafts.'));const a=node('a','Open the task board','secondary action');a.href='/';p.append(a)}
 }
+function browserBackup(panel) {
+ const download=node('a','Download private backup','action secondary');download.hidden=true;
+ download.download='openwork-private-account.json';
+ const status=node('p');status.setAttribute('role','status');
+ const save=btn('Save account backup',async()=>{
+  save.disabled=true;
+  try{
+   const {localSigner}=await import('./local-account.js');
+   const signer=await localSigner();
+   if(!signer)throw Error('This device has no OpenWork account key.');
+   const secret=await signer.backup();
+   const {code}=await api('recovery/save',{});
+   const data=new Blob([JSON.stringify({version:1,secret,code})],{type:'application/json'});
+   const path=URL.createObjectURL(data);
+   if(download.href.startsWith('blob:'))URL.revokeObjectURL(download.href);
+   download.href=path;download.hidden=false;
+   setTimeout(()=>{URL.revokeObjectURL(path);if(download.href===path)download.hidden=true},300000);
+   download.focus();
+   status.textContent='Keep this file private. It can be used to access your account and earnings.';
+  }catch(e){status.textContent=e.message}
+  finally{save.disabled=false}
+ },'secondary');
+ panel.append(save,download,status);
+}
 // Earnings: balance, withdrawal, payouts and work history, shown on You.
 function earnings(s,w,id){const c=box();c.id='earnings';c.append(node('span','EARNINGS','eyebrow'));c.append(node('h2',w.available+' sats available'),node('p',s.pending+' submissions awaiting review.'));for(const pay of w.payouts||[])c.append(node('p',pay.amount+' sats · '+pay.state));if(w.available>0){const part=w.withdrawable||w.available;if(part<w.available)c.append(node('p','Withdraw up to '+part+' sats at a time. The rest stays available.'));closeCamera=withdrawForm(c,part,async(invoice,amount)=>{await api('wallet/pay',{invoice,amount});if(epoch===id)await render('Earnings')},w.amountlessSupported===true)}if((w.payouts||[]).some(p=>p.state!=='paid'&&p.state!=='failed'))c.append(btn('Check payment status',async()=>{try{await api('wallet/reconcile',{});await render('Earnings')}catch(e){N.textContent=e.message}},'secondary'));if(s.history.length)c.append(node('h3','Recent work'));const more=node('details');more.append(node('summary','Earlier work ('+Math.max(0,s.history.length-3)+')'));for(const [i,x] of s.history.entries()){const why={outside:'Outside the task area',boundary:'Location overlaps the edge of the task area',poor_fix:'Location was too imprecise',capture_time:'Capture time could not be verified',photo_uncertain:'Photo needs a second look',repeat:'Possible repeat photo',location_only:'Location verified',venue_and_photo:'Venue and photo verified'}[x.reviewReason];const row=node('p');row.append(node('span',({'campaign:caracas-50-v1':'Poster campaign','tester:venue-ten':'Venue test','demo:venue-one-v1':'Venue demonstration','room:posters-25':'Venue posters','leo:impressions':'First impressions video'})[x.mission]||(x.mission.startsWith('posted:')?'Posted task':x.mission)),' · ',node('span',x.state),' · '+x.amount+' sats');if(why)row.append(' · ',node('span',why));(i<3?c:more).append(row)}if(s.history.length>3)c.append(more);if(!s.history.length)c.append(node('small','Your work history will appear here.'));return c}
 // Only explicit local destinations may follow sign-in.
@@ -103,6 +127,39 @@ async function guide(id){
  const k=box();k.append(node('h2','Streaks and skills'),node('p','🔥 Your streak counts the days in a row with approved work.'),node('p','You earn a skill after '+(me.skills[0]?.need??5)+' approved pieces of one kind of work. Your skills are listed in You.'));
  const go=node('div',undefined,'profile-links'),see=node('a','See the league','action'),work=node('a','Find work','action secondary');see.href='#league';work.href='/#home';go.append(see,work);V.append(go)
 }
+function recoveryForm(){
+ const restore=node('details'),summary=node('summary','Recover my worker account'),field=node('input'),label=node('label','Recovery code');
+ field.type='password';field.autocomplete='off';label.append(field);
+ const submit=btn('Restore',async()=>{
+  submit.disabled=true;
+  try{
+   await api('recovery/restore',{code:field.value.trim()});
+   if(location.hash==='#you')await render('You');
+   else location.hash='you';
+  }catch(e){N.textContent=e.message}
+  finally{submit.disabled=false}
+ },'secondary');
+ const backup=node('input');backup.type='file';backup.accept='.json,application/json';
+ const backupLabel=node('label','Open a private account backup');backupLabel.append(backup);
+ backup.onchange=async()=>{
+  const file=backup.files?.[0];if(!file)return;
+  backup.disabled=true;
+  try{
+   if(file.size>4096)throw Error('Invalid account backup.');
+   const saved=JSON.parse(await file.text());
+   if(saved?.version!==1||typeof saved.secret!=='string'||!/^[a-f0-9]{64}$/.test(saved.code))throw Error('Invalid account backup.');
+   const {restoreSigner,localSigner}=await import('./local-account.js');
+   const signer=await localSigner();
+   if(!signer)await restoreSigner(saved.secret);
+   else if(await signer.backup()!==saved.secret)throw Error('Use a different browser to restore this account.');
+   field.value=saved.code;
+   submit.focus();
+  }catch(e){N.textContent=e.message}
+  finally{backup.value='';backup.disabled=false}
+ };
+ restore.append(summary,backupLabel,label,submit);
+ return restore;
+}
 async function render(t=tab){
  const toEarnings=t==='Earnings';if(toEarnings)t='You';
  closeCamera();const id=++epoch;tab=t;H.textContent=t;V.replaceChildren();N.textContent='';for(const b of $('nav').children)b.setAttribute('aria-current',b.dataset.tab===t?'page':'false');
@@ -112,8 +169,11 @@ async function render(t=tab){
   const target=signInReturn(),role=target==='/#testimonial-reviews'?'testimonialReview':['/#poster-dashboard','/#poster-map'].includes(target)?'campaignMap':null,worldSignIn=target==='/dashboard';
   if(auth.signedIn&&(!role||auth[role])&&(!worldSignIn||auth.taskMap)){location.replace(signInReturn()||'#you');return}
   H.textContent='Sign in with Nostr';const c=box(),panel=node('div',undefined,'profile-signer'),message=node('p');message.setAttribute('role','status')
-  const go=btn('Sign in with Nostr',start);async function start(){
-   go.disabled=true;
+  const existing=btn('Sign in with Nostr',()=>start({}));
+  const local=btn('Continue on this device',()=>start({local:true}));
+  const create=btn('Create account',()=>start({local:true,create:true}));
+  async function start(options){
+   create.disabled=local.disabled=existing.disabled=true;
    await signIn(panel,message,async()=>{
     if(epoch!==id)return;
     const next=await account();
@@ -125,11 +185,20 @@ async function render(t=tab){
     else if(location.hash==='#league')await render('League');
     else if(location.hash==='#you')await render('You');
     else location.replace('#you');
-   });
-   go.disabled=false;
+   },options);
+   create.disabled=local.disabled=existing.disabled=false;
   }
   const learn=node('a','How the league works','action secondary guide-link');learn.href='#guide';
-  c.append(go,panel,message,learn);if(location.hash==='#signin')void start();return
+  if(!role&&!worldSignIn){
+   c.append(create,local);
+   void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{
+    if(epoch!==id)return;
+    create.hidden=!!saved;local.hidden=!saved;
+   }).catch(()=>{local.hidden=true});
+  }
+  c.append(existing,panel,message,recoveryForm(),learn);
+  if(location.hash==='#signin'&&target)void start({});
+  return
  }
  if(t==='You'&&auth.signedIn){
   const links=node('div',undefined,'profile-links');
@@ -161,7 +230,7 @@ async function render(t=tab){
   how.href='#guide';
   c.append(seg,area,how);show('week')}
  // Earnings (and the withdraw form) must render even when the league query behind /api/me fails.
- if(t==='You'){const [me,w]=await Promise.all([api('me').catch(()=>null),s.earned?api('wallet/balance'):{available:0,payouts:[]}]);if(epoch!==id)return;let card;if(me)you(me,()=>{card=earnings(s,w,id)});else card=earnings(s,w,id);if(toEarnings)card.scrollIntoView({block:'start'});const c=box();c.append(node('h2','Account recovery'));c.append(btn('Save a recovery code',async()=>{try{await api('session',{});const r=await api('recovery/save',{});const code=node('code',r.code);code.style.overflowWrap='anywhere';c.append(node('p','Save this privately. It restores your earnings and replaces any previous code.'),code)}catch(e){N.textContent=e.message}},'secondary'));const restore=node('details'),summary=node('summary','Recover my worker account'),field=node('input'),lab=node('label','Recovery code');field.type='password';lab.append(field);restore.append(summary,lab,btn('Restore',async()=>{try{await api('recovery/restore',{code:field.value.trim()});await render('You')}catch(e){N.textContent=e.message}},'secondary'));c.append(restore)}
+ if(t==='You'){const [me,w]=await Promise.all([api('me').catch(()=>null),s.earned?api('wallet/balance'):{available:0,payouts:[]}]);if(epoch!==id)return;let card;if(me)you(me,()=>{card=earnings(s,w,id)});else card=earnings(s,w,id);if(toEarnings)card.scrollIntoView({block:'start'});const c=box();c.append(node('h2','Account recovery'));c.append(btn('Save a recovery code',async()=>{try{await api('session',{});const r=await api('recovery/save',{});const code=node('code',r.code);code.style.overflowWrap='anywhere';c.append(node('p','Save this privately. It restores your earnings and replaces any previous code.'),code)}catch(e){N.textContent=e.message}},'secondary'));const backupBox=node('div');c.append(backupBox);void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved&&epoch===id)browserBackup(backupBox)}).catch(()=>{});c.append(recoveryForm())}
  }catch(e){if(epoch===id){N.textContent=e.message;V.append(btn('Try again',()=>render(t)))}}
 }
 function route(){const t=location.hash.slice(1);render(t==='guide'?'Guide':t==='signin'?'Sign in with Nostr':t==='earnings'?'Earnings':t==='you'?'You':'League')}

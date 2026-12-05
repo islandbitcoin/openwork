@@ -12,10 +12,17 @@ export async function account(){
  }
  return data
 }
-export async function signIn(panel,status,done){
+export async function signIn(panel,status,done,{local=false,create=false}={}){
  const api=async(path,body)=>{const r=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error('Sign-in failed.');return r.json()}
  async function authenticate(sign){await api('session',{});const req=await api('nostr/challenge',{});await api('nostr/login',{event:await sign(req)});await done()}
  try{
+  if(local){
+   const {localSigner}=await import('./local-account.js')
+   const signer=await localSigner({create})
+   if(!signer)throw Error('No saved account on this device.')
+   await authenticate(signer.sign)
+   return
+  }
   status.textContent='Approve the request in your Nostr signer.'
   if(window.nostr?.signEvent){await authenticate(e=>window.nostr.signEvent(e));return}
   const {connect}=await import('./vendor/primal/primal.js'),{renderQR}=await import('./market-qr.js'),{uri,start}=connect()
