@@ -15,7 +15,7 @@ const latest=Date.UTC(2026,11,4,13,24)
 fixture.diagnostics={idleMinutes:30,unconfirmed:{picker:2,selected:3,transfer:4},recent:[{stage:'upload_failed',reason:'file_read',at:latest,recovered:1,n:2},{stage:'validation_failed',reason:'picker_denied',at:latest-60000,recovered:0,n:1},{stage:'upload_failed',reason:'expired',at:latest-180000,recovered:0,n:1}]}
 fixture.lastSeen=Object.fromEntries(Object.keys(fixture.counts).map((key,i)=>[key,latest+i*60000]))
 const job={id:'first-impressions',title:'Task 2 · Record a video testimonial',kind:'testimonials',state:'open',participants:7,submitted:7,review:5,approved:2,rejected:0,fundedSlots:5,fundedSats:1000,creditedSats:0,withdrawnSats:0}
-const overview={summary:{open:1,inProgress:0,toReview:5,completed:0,awaitingFunding:0,drafts:0,filteredCount:1,fundedSats:1000,creditedSats:0,withdrawnSats:0},jobs:[job],pageSize:20}
+const overview={summary:{open:1,inProgress:0,toReview:5,completed:0,awaitingFunding:0,drafts:0,filteredCount:1,fundedSats:1000,creditedSats:0,withdrawnSats:0},jobs:[job],pageSize:20,earningsSetup:{total:106,signedIn:8,needsSetup:98,withdrew:3}}
 const zero={...fixture,diagnostics:{idleMinutes:30,unconfirmed:{picker:0,selected:0,transfer:0},recent:[]},counts:Object.fromEntries(Object.keys(fixture.counts).map(key=>[key,0])),lastSeen:Object.fromEntries(Object.keys(fixture.counts).map(k=>[k,null])),failures:[],pending:0}
 
 async function check(browser,width) {
@@ -43,6 +43,11 @@ async function check(browser,width) {
   const panel=page.getByRole('region',{name:'Testimonial activity'})
   await page.goto(origin+'/#admin')
   await panel.waitFor()
+  const setup=page.getByRole('region',{name:'Worker account setup'})
+  await setup.waitFor()
+  assert.deepEqual(await setup.locator('dd').allTextContents(),['8','98','3'])
+  assert.equal(await setup.getByText('106',{exact:true}).count(),1)
+
   assert.deepEqual(await panel.locator('.tracking-stages dd:not(.tracking-latest)').allTextContents(),Object.values(fixture.counts).map(String))
   assert.equal(await panel.locator('.tracking-queue dd').textContent(),'5')
   assert.equal(await panel.locator(':scope > .tracking-reasons dd').count(),fixture.failures.length)
@@ -62,6 +67,7 @@ async function check(browser,width) {
   assert(english.some(s=>s.includes('since tracking began')))
   for(const locale of ['es','en']){
    await page.locator('#language-switch').click()
+   await page.getByRole('region',{name:locale==='es'?'Configuración de cuentas de trabajadores':'Worker account setup'}).waitFor()
    const current=page.getByRole('region',{name:locale==='es'?'Actividad de los testimonios':'Testimonial activity'})
    await current.waitFor()
    const labels=await current.locator(copySelectors).allTextContents()
@@ -105,6 +111,7 @@ async function check(browser,width) {
    await page.reload()
    await page.getByRole('button',{name:'Sign in with Nostr'}).waitFor()
    assert.equal(await panel.count(),0)
+   assert.equal(await page.getByRole('region',{name:'Worker account setup'}).count(),0)
    assert.equal(await page.getByText('Videos awaiting review now',{exact:true}).count(),0)
   }
   assert.deepEqual(errors,[])

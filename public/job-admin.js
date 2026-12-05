@@ -66,6 +66,28 @@ function ledger(data) {
  for(const [label,value] of [['Prepaid rewards',data.fundedSats],['Credited to Earnings',data.creditedSats],['Withdrawn over Lightning',data.withdrawnSats]])rows.append(metric(label,sats(value)));
  card.append(head,rows);return card;
 }
+function accountSetupProgress(data) {
+ const section=el('section',undefined,'rv-lifecycle rv-earnings-setup');
+ const heading=blockTitle('h2','Worker account setup');
+ heading.id='jobs-earnings-setup-title';
+ section.setAttribute('aria-labelledby',heading.id);
+ section.append(heading);
+ if(!data){
+  section.append(el('p','Account setup tracking has not started.'));
+  return section;
+ }
+ const total=el('p',undefined,'rv-directory-count');
+ total.append(el('strong',format.format(data.total)),el('span','Workers in this group'));
+ const numbers=el('dl',undefined,'rv-detail-values');
+ for(const [label,value] of [
+  ['Signed in with Nostr',data.signedIn],
+  ['Still need to set up',data.needsSetup],
+  ['Made a withdrawal',data.withdrew]
+ ])numbers.append(metric(label,format.format(value)));
+ section.append(total,numbers,el('p','Withdrawals count once per worker and include partial withdrawals since tracking began.','rv-directory-count'));
+ return section;
+}
+
 function badge(state){return el('span',states[state]||state,'rv-state rv-state-'+state);}
 function typeIcon(kind){return icon(kind==='testimonials'?'video':kind==='campaign'||kind==='poster_job'?'poster':'briefcase');}
 // Browser activity and saved submissions have different sources. A picker tap cannot prove a recording.
@@ -227,7 +249,7 @@ export async function showJobAdmin(root,id,{api,active}) {
    body.append(panel);
   }finally{loading=false;body.removeAttribute('aria-busy');}
  }
- function overview({summary,jobs,pageSize,testimonialTracking}) {
+ function overview({summary,jobs,pageSize,testimonialTracking,earningsSetup}) {
   const grid=el('div',undefined,'rv-hero-grid'),hero=el('section',undefined,'rv-queue');
   const eyebrow=el('p','Review queue','rv-eyebrow');eyebrow.prepend(icon('queue'));
   const count=el('strong',format.format(summary.toReview),'rv-big-number');
@@ -237,7 +259,7 @@ export async function showJobAdmin(root,id,{api,active}) {
   if(summary.toReview>0){
    const action=withIcon(button('View review queue',()=>{filter='needs_review';page=1;void load('#job-admin-filter');},'rv-primary rv-queue-action'),'arrow',true);action.id='review-open-queue';hero.append(action);
   }
-  grid.append(hero,ledger(summary));body.append(grid);const health=attention(testimonialTracking);if(health)body.append(health);
+  grid.append(hero,ledger(summary));body.append(grid,accountSetupProgress(earningsSetup));const health=attention(testimonialTracking);if(health)body.append(health);
   const totals=el('section',undefined,'rv-lifecycle');
   totals.append(blockTitle('h2','Job status'));
   const numbers=el('dl',undefined,'rv-summary');

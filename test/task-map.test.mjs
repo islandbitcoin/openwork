@@ -204,3 +204,51 @@ test('only a full admin sign-in can remove a posted task; funds and the original
  assert.equal(archived.summary.creditedSats,1);assert.equal(archived.summary.fundedSats,5)
  assert.equal(d.prepare('SELECT count(*) AS n FROM wallet_payouts').get().n,0)
 })
+
+test('Jobs admin tracks the fixed earnings group and counts only settled withdrawals since its baseline',async()=>{
+ const {Fake}=await import('./helpers/cashu.mjs')
+ const {dbFixture}=await import('./helpers/campaign-ledger.mjs')
+ const {d}=await dbFixture(new Fake())
+ const adminKey=schnorr.getPublicKey(schnorr.utils.randomSecretKey()),adminHex=Buffer.from(adminKey).toString('hex')
+ const env={DB:bind(d),WORLD_MAP_REVIEWER_NPUB:bech32.encode('npub',bech32.toWords(adminKey))}
+ const token='a'.repeat(64),blank='b'.repeat(64)
+ const insert=d.prepare('INSERT INTO workers(id,token_hash,created) VALUES(?,?,1)')
+ for(const id of ['admin','ordinary','paid','pending','untouched','outside-group']){
+  insert.run(id,createHash('sha256').update(id==='admin'?token:id==='ordinary'?blank:id).digest('hex'))
+ }
+ const signin=d.prepare('INSERT INTO nostr_login VALUES(?,NULL,0,?,?)')
+ signin.run('admin',adminHex,Date.now()+60000)
+ signin.run('ordinary','f'.repeat(64),Date.now()+60000)
+ const call=(cookie)=>worker.fetch(new Request('https://test.invalid/api/admin/jobs',{headers:{cookie:cookie?'ow_session='+cookie:''}}),env)
+ assert.equal((await call()).status,401)
+ assert.equal((await call(blank)).status,403)
+ assert.equal((await (await call(token)).json()).earningsSetup,null)
+ d.exec("INSERT INTO earnings_setup_baseline VALUES(1,1000); INSERT INTO earnings_setup_cohort VALUES('paid'),('pending'),('untouched')")
+ signin.run('paid','d'.repeat(64),0) // A worker who already signed out still counts.
+ signin.run('pending','c'.repeat(64),Date.now()+60000)
+ signin.run('outside-group','e'.repeat(64),Date.now()+60000)
+ d.exec("UPDATE missions SET budget=30 WHERE id='place'")
+ for(const id of ['paid','pending','outside-group']){
+  d.prepare("INSERT INTO submissions(id,worker,mission,amount,stamp,body,hash) VALUES(?,?,'place',10,0,'{}',?)").run(id,id,id)
+  d.prepare("UPDATE submissions SET state='accepted' WHERE id=?").run(id)
+ }
+ const fund=(workerId,id,stamp,settled)=>{
+  const y=randomUUID().replaceAll('-','').padEnd(66,'0'),task=randomUUID()
+  d.prepare("INSERT INTO market_tasks(id,owner,title,details,reward,created,request_key) VALUES(?,'ordinary','Test','Test',1,0,?)").run(task,task)
+  d.prepare("INSERT INTO market_deposits(task,amount,state,quote_enc,invoice,payment_hash,expiry,created) VALUES(?,1,'open','test',?,?,1,0)").run(task,task,task)
+  d.prepare("UPDATE market_deposits SET state='minting',outputs_enc='test' WHERE task=?").run(task)
+  d.prepare("INSERT INTO wallet_proofs(y,keyset,amount,enc,origin) SELECT ?,id,1,'test','market:'||? FROM wallet_keysets LIMIT 1").run(y,task)
+  d.prepare("UPDATE market_deposits SET state='funded' WHERE task=?").run(task)
+  d.prepare("INSERT INTO wallet_payouts VALUES(?,?,1,1,1,0,NULL,?,?,?,'seal','seal',100000,'new',?,?)").run(id,workerId,id,id,id,stamp,stamp)
+  d.prepare("UPDATE wallet_proofs SET state='reserved',payout=? WHERE y=?").run(id,y)
+  d.prepare("UPDATE wallet_payouts SET state='reserved' WHERE id=?").run(id)
+  if(settled)d.prepare("UPDATE wallet_payouts SET state='paid',change=0 WHERE id=?").run(id)
+ }
+ fund('pending','old-payment',900,true)
+ fund('pending','not-paid',1100,false)
+ fund('paid','first',1100,true)
+ fund('paid','second',1200,true)
+ fund('outside-group','untracked',1200,true)
+ const result=await (await call(token)).json()
+ assert.deepEqual(result.earningsSetup,{total:3,signedIn:2,needsSetup:1,withdrew:1})
+})

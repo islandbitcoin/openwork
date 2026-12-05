@@ -753,3 +753,6 @@ poster-strip { position:relative; display:block; min-width:0; padding-top:8px }
 .earnings-setup-prompt h2{margin:0 0 4px;font:700 1.15rem/1.3 system-ui,sans-serif}
 .earnings-setup-prompt p{margin:0}
 .earnings-setup-prompt a{min-height:44px}
+
+.ow-review-admin .rv-earnings-setup .rv-section-title{margin-bottom:.25rem}
+.ow-review-admin .rv-earnings-setup .rv-detail-values{margin-block:.8rem}

@@ -78,6 +78,25 @@ const catalog = `WITH
  )
 `;
 
+async function earningsSetupProgress(db) {
+ const baseline=await db.prepare('SELECT captured_at FROM earnings_setup_baseline WHERE id=1').first();
+ if(!baseline)return null;
+ return db.prepare(`
+  WITH progress AS (
+   SELECT
+    (EXISTS(SELECT 1 FROM nostr_login n WHERE n.worker=c.worker AND n.pubkey IS NOT NULL)
+      OR EXISTS(SELECT 1 FROM map_reviewer_login m WHERE m.worker=c.worker AND m.pubkey IS NOT NULL)) AS signed,
+    EXISTS(SELECT 1 FROM wallet_payouts p WHERE p.worker=c.worker AND p.state='paid' AND p.updated>=?) AS withdrew
+   FROM earnings_setup_cohort c
+  )
+  SELECT count(*) AS total,
+   coalesce(sum(signed),0) AS signedIn,
+   count(*)-coalesce(sum(signed),0) AS needsSetup,
+   coalesce(sum(withdrew),0) AS withdrew
+  FROM progress
+ `).bind(baseline.captured_at).first();
+}
+
 export async function jobAdmin(env, params, fail) {
  const id = params.get('job');
  const filter = params.get('filter') ?? 'all';
@@ -95,7 +114,7 @@ export async function jobAdmin(env, params, fail) {
   if (!job) fail(404,'Job unavailable.');
   return id==='first-impressions'?{job,testimonialTracking:await testimonialTracking(db)}:{job};
  }
- const [[metrics, list], tracking] = await Promise.all([db.batch([
+ const [[metrics, list], tracking, earningsSetup] = await Promise.all([db.batch([
   db.prepare(catalog + `SELECT COUNT(*) AS jobs,COALESCE(SUM(state='open'),0) AS open,
    COALESCE(SUM(state='in_progress'),0) AS inProgress,COALESCE(SUM(state='completed'),0) AS completed,
    (SELECT COUNT(*) FROM market_tasks WHERE state='draft') AS drafts,
@@ -105,8 +124,8 @@ export async function jobAdmin(env, params, fail) {
    COALESCE(SUM(${matches}),0) AS filteredCount FROM report`).bind(...common,filter,filter,filter,filter),
   db.prepare(catalog + `SELECT * FROM report WHERE ${matches}
    ORDER BY date DESC,id LIMIT ? OFFSET ?`).bind(...common,filter,filter,filter,filter,pageSize,(page-1)*pageSize)
- ]),testimonialTracking(db)]);
- return {summary:metrics.results[0],jobs:list.results,filter,page,pageSize,testimonialTracking:tracking};
+ ]),testimonialTracking(db),earningsSetupProgress(db)]);
+ return {summary:metrics.results[0],jobs:list.results,filter,page,pageSize,testimonialTracking:tracking,earningsSetup};
 }
 
 // Keep the hold, evidence and any active work intact. INSERT..SELECT and the
