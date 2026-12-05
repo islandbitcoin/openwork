@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {dbFixture} from './helpers/campaign-ledger.mjs'
 import {Fake} from './helpers/cashu.mjs'
-import {market} from '../src/market.js'
+import {market,syncMarketplace} from '../src/market.js'
 import {taskFileType,maxFileBytes,objectKey,pruneAttachments,openAttachment} from '../src/market-attachment.js'
 
 const origin='https://task.invalid',fail=(status,message)=>{throw Object.assign(Error(message),{status})}
@@ -23,7 +23,7 @@ async function fixture(){
  const get=(id,path)=>call(id,new Request(origin+'/api/market'+path))
  const paid=(id,path)=>call(id,new Request(origin+'/api/market'+path,{method:'POST',headers:{'x-ow-work-enabled':'yes'}}))
  const count=table=>d.prepare('SELECT count(*) AS n FROM '+table).get().n
- return {post,get,paid,mint,d,db,env,objects,bucket,count}
+ return {post,get,paid,mint,d,db,env,objects,bucket,count,call}
 }
 const file=(name,mime,b)=>({name,mime,size:b.length})
 const phone=name=>readFileSync(new URL('./fixtures/phone-video/'+name,import.meta.url))
@@ -119,4 +119,106 @@ test('exact 64 MiB limit streams under backpressure without collecting the file'
  const upload=await openAttachment({body:input,headers:new Headers({'content-length':String(meta.length+size)})},fail)
  try{await upload.store({async put(_,s){for await(const b of s)stored+=b.length}},'unused')}finally{await upload.close()}
  assert.equal(stored,size)
+})
+
+test('expired unbilled drafts release storage while an issued invoice retains its proof and recovery path',async()=>{
+ const {post,get,paid,env,d,objects,mint}=await fixture()
+ const bytes=Buffer.from('Instructions')
+ const attachment=file('brief.txt','text/plain',bytes)
+ const first=await (await post({...draft(),file:attachment},bytes)).json()
+ const second=await (await post({...draft(),file:attachment},bytes)).json()
+ assert.equal((await (await paid('a','/'+second.id+'/checkout')).json()).status,'unpaid')
+ d.exec('UPDATE market_tasks SET created=1')
+ // Leave the existing invoice outside this cron batch. This test never contacts a mint.
+ d.prepare('INSERT INTO market_sync VALUES(?,?)').run(second.id,Date.now()+60000)
+ await syncMarketplace(env)
+ assert(!objects.has(objectKey(first.id)))
+ assert(objects.has(objectKey(second.id)))
+ assert.equal(d.prepare('SELECT count(*) AS n FROM market_deposits').get().n,1)
+ await assert.rejects(paid('a','/'+first.id+'/checkout'),{status:410})
+ await assert.rejects(get('a','/'+first.id+'/media'),{status:410})
+ assert.equal((await (await get('a','')).json()).mine.length,1)
+ assert.equal(mint.quotes.size,1)
+})
+
+const used=(d,owner)=>d.prepare('SELECT coalesce(sum(bytes),0) AS n FROM market_unpaid_storage WHERE owner=?').get(owner).n
+const seed=(d,owner,bytes)=>d.prepare('INSERT INTO market_file_staging(id,created,owner,bytes) VALUES(?,?,?,?)').run(crypto.randomUUID(),Date.now(),owner,bytes)
+const legacy=bytes=>({...draft(),file:{mime:'text/plain',name:'old.txt',data:bytes.toString('base64')}})
+const send=(call,body)=>call('a',new Request(origin+'/api/market',{method:'POST',headers:{'content-type':'application/json','x-ow-work-enabled':'yes'},body:JSON.stringify(body)}))
+
+test('storage limits hold for both formats: the in-row legacy attachment and the R2 file',async()=>{
+ const {post,d,objects,count,call}=await fixture(),b=Buffer.from('twenty-one byte file!')
+ assert.equal((await send(call,legacy(b))).status,201)
+ // Per requester: 1.8 GB. Reservations and drafts of both formats count together.
+ seed(d,'a',1800000000-used(d,'a')-10)
+ const before=count('market_tasks')
+ await assert.rejects(send(call,legacy(b)),{status:429})
+ assert.equal(count('market_tasks'),before)
+ await assert.rejects(post({...draft(),file:file('x.txt','text/plain',b)},b),{status:429})
+ assert.equal(count('market_tasks'),before);assert.equal(objects.size,0,'the refused R2 file is not kept')
+ // Another requester is not blocked by this one.
+ assert.equal((await post({...draft(),file:file('x.txt','text/plain',b)},b,'b')).status,201)
+ // Shared pool: 20 GB across everyone.
+ d.prepare('DELETE FROM market_file_staging WHERE owner=? AND bytes>1000000').run('a')
+ // Requester b's reservation, raised past the per-requester check (an UPDATE has no trigger), fills the shared pool.
+ seed(d,'b',1);d.prepare('UPDATE market_file_staging SET bytes=? WHERE owner=?').run(20000000000-10-d.prepare('SELECT sum(bytes) n FROM market_unpaid_storage').get().n+1,'b')
+ await assert.rejects(send(call,legacy(b)),{status:429})
+ await assert.rejects(post({...draft(),file:file('x.txt','text/plain',b)},b),{status:429})
+})
+
+test('video reservations stop at 900 MB per requester, and the draft count stops at 15',async()=>{
+ const {d,db}=await fixture()
+ const video=(owner,key,bytes)=>d.prepare("INSERT INTO market_video_uploads(id,owner,request_key,draft,bytes,state,expires) VALUES(?,?,?,?,?,'open',?)").run(crypto.randomUUID(),owner,key,'{}',bytes,Date.now()+1e6)
+ video('a','k1',450000000)
+ assert.throws(()=>video('a','k2',450000001),/draft storage limit/)
+ video('a','k2',450000000);video('b','k3',450000000)
+ const task=(n)=>d.prepare("INSERT INTO market_tasks(id,owner,title,details,reward,created,request_key) VALUES(?,?,'t','d',1000,?,?)").run(crypto.randomUUID(),'b',Date.now(),'r'+n)
+ for(let n=0;n<15;n++)task(n)
+ assert.throws(()=>task(99),/draft storage limit/)
+})
+
+test('an upload retry and a failed cleanup keep the byte accounting right',async()=>{
+ const {post,d,db,bucket,env,count,objects}=await fixture(),b=Buffer.from('retry brief')
+ const x={...draft(),file:file('r.txt','text/plain',b)}
+ const first=await(await post(x,b)).json()
+ assert.equal((await post(x,b)).status,200)
+ assert.equal(used(d,'a'),b.length,'a replayed save counts once')
+ assert.equal(count('market_file_staging'),0)
+ // The object store fails the write and the cleanup. The reservation stays counted until the sweep.
+ const put=bucket.put,del=bucket.delete
+ bucket.put=async()=>{throw Error('store down')};bucket.delete=async()=>{throw Error('delete down')}
+ await assert.rejects(post({...draft(),file:file('s.txt','text/plain',b)},b),{status:503})
+ assert.equal(count('market_file_staging'),1);assert.equal(used(d,'a'),2*b.length)
+ bucket.put=put;bucket.delete=del
+ d.exec('UPDATE market_file_staging SET created=1')
+ const {pruneAttachments:prune}=await import('../src/market-attachment.js');await prune(env)
+ assert.equal(count('market_file_staging'),0);assert.equal(used(d,'a'),b.length)
+ assert(objects.has(objectKey(first.id)))
+})
+
+test('a draft with a deposit never expires, an expired draft takes no deposit, and paid or disputed jobs are untouched',async()=>{
+ const {post,paid,env,d,mint,objects}=await fixture(),b=Buffer.from('brief')
+ const id=async()=>(await(await post({...draft(),file:file('b.txt','text/plain',b)},b)).json()).id
+ const billed=await id(),plain=await id(),published=await id(),disputed=await id()
+ assert.equal((await(await paid('a','/'+billed+'/checkout')).json()).status,'unpaid')
+ // Two jobs are funded (hence published); one of them is then under dispute review.
+ for(const t of [published,disputed]){
+  d.prepare("INSERT INTO market_deposits(task,amount,state,quote_enc,invoice,payment_hash,expiry,created) VALUES(?,1200,'open','q','inv'||?,'h'||?,9999999999,1)").run(t,t,t)
+  d.prepare("UPDATE market_deposits SET state='minting',outputs_enc='o' WHERE task=?").run(t)
+  for(const a of [1024,128,32,16])d.prepare("INSERT INTO wallet_proofs(y,keyset,amount,enc,origin) SELECT ?,id,?,'fixture',? FROM wallet_keysets LIMIT 1").run(crypto.randomUUID().padEnd(66,'0'),a,'market:'+t)
+  d.prepare("UPDATE market_deposits SET state='funded' WHERE task=?").run(t)
+ }
+ assert.equal(d.prepare("SELECT count(*) n FROM market_tasks WHERE state='published'").get().n,2)
+ d.exec('UPDATE market_tasks SET created=1')
+ d.prepare('INSERT INTO market_sync VALUES(?,?)').run(billed,Date.now()+60000)
+ await syncMarketplace(env)
+ const expired=d.prepare('SELECT task FROM market_expired_drafts').all().map(r=>r.task)
+ assert.deepEqual(expired,[plain])
+ for(const t of [billed,published,disputed])assert(objects.has(objectKey(t)))
+ assert(!objects.has(objectKey(plain)))
+ // An expired draft can never take a deposit, even straight at the table.
+ assert.throws(()=>d.prepare("INSERT INTO market_deposits(task,amount,state,quote_enc,invoice,payment_hash,expiry,created) VALUES(?,1200,'open','q','inv','hash',9999999999,1)").run(plain),/draft expired/)
+ await assert.rejects(paid('a','/'+plain+'/checkout'),{status:410})
+ // A fresh draft is untouched.
+ const fresh=await id();await syncMarketplace(env);assert(objects.has(objectKey(fresh)))
 })

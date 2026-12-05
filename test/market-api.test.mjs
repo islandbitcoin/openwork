@@ -25,5 +25,6 @@ test('Task and file are private before a verified payment; returning owner recov
  const task='market/'+id;assert.equal((await call(task,null,other)).status,404);assert.equal((await call(task+'/media',null,other)).status,404)
  assert.equal((await(await call(task+'/media',null,owner)).text()),'View the noticeboard.');assert.equal((await(await call('market',null,owner)).json()).mine.length,1)
  const publicList=await(await call('market')).json();assert.equal(publicList.tasks.length,0);assert.deepEqual(publicList.assigned,[]);assert.deepEqual(publicList.mine,[]);assert(!('maxReward' in publicList))
- for(let n=0;n<26;n++)assert.equal((await call('market',{...x,file:undefined,requestKey:crypto.randomUUID(),reward:16000+n},owner)).status,201)
+ for(let n=0;n<14;n++)assert.equal((await call('market',{...x,file:undefined,requestKey:crypto.randomUUID(),reward:16000+n},owner)).status,201)
+ assert.equal((await call('market',{...x,requestKey:crypto.randomUUID()},owner)).status,429)
 })
