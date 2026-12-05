@@ -13,10 +13,14 @@ const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const holdMs=15*60*1000
 const day=86400000
 // Retention periods. The owner reviews these at the product gate.
-// A campaign photo and its precise GPS go 30 days after upload once the capture is
-// approved or rejected. While the campaign is still open, approved coordinates stay
-// until it closes, because the duplicate-spot check measures new photos against them.
+// A campaign photo goes 30 days after upload once the capture is approved or rejected.
+// Approved coordinates are kept while the campaign is open and for a grace period after
+// it reaches its goal, because the duplicate-spot check measures new photos against them.
 export const CAMPAIGN_CAPTURE_RETENTION_MS=30*day
+// After the campaign reaches its poster goal, approved coordinates stay this long.
+// A top-up inside this window reopens the campaign with its spacing references
+// intact, so the duplicate-spot check still works (audit: paid campaign placement checks).
+export const CAMPAIGN_CLOSED_GPS_GRACE_MS=14*day
 const activePlacements="(SELECT count(*) FROM caracas_captures WHERE state!='rejected')"
 function stmt(db,q,...v){const s=db.prepare(q);return v.length?s.bind(...v):s}
 const list=async(db,q,...v)=>(await stmt(db,q,...v).all()).results
@@ -289,8 +293,8 @@ export async function caracas(req,env,c,svc={}){
 }
 // Runs on every scheduled tick, paused or not. Only automatic approval needs the
 // campaign to be open for work.
-export async function cleanCaracas(env){
- const db=env.DB,now=Date.now(),cutoff=now-CAMPAIGN_CAPTURE_RETENTION_MS
+export async function cleanCaracas(env,now=Date.now()){
+ const db=env.DB,cutoff=now-CAMPAIGN_CAPTURE_RETENTION_MS
  await stmt(db,"UPDATE caracas_captures SET state='rejected',reason='Plazo de revisión vencido.',jpeg=NULL,lat=NULL,lng=NULL WHERE state IN ('checking','review','pass') AND uploaded<?",now-14*day).run()
  if(env.CAMPAIGN_ENABLED==='1'&&autoApprove(env)){
   const ready=await list(db,"SELECT id FROM caracas_captures WHERE state='pass' ORDER BY uploaded,id LIMIT 24")
@@ -303,11 +307,14 @@ export async function cleanCaracas(env){
  await stmt(db,"UPDATE caracas_captures SET jpeg=NULL WHERE jpeg IS NOT NULL AND state IN ('approved','rejected') AND uploaded<?",cutoff).run()
  // Precise GPS of a finished capture goes at the same cutoff. While the campaign
  // is still open, approved coordinates stay: they are the reference points for the
- // duplicate-spot check. Once the approved count reaches the goal the campaign is
- // closed and approved coordinates go at once. The coarse map cell is kept.
- const closed="(SELECT count(*) FROM caracas_captures WHERE state='approved')>=(SELECT poster_goal FROM caracas_job WHERE id=1)"
+ // duplicate-spot check. Once the approved count reaches the goal they stay for
+ // CAMPAIGN_CLOSED_GPS_GRACE_MS more, then go. The coarse map cell is kept.
+ // The schema records no "goal reached" time, so the anchor is the latest approval:
+ // the credit time, or the check time for an approval without a credit row.
+ const closed=`(SELECT count(*) FROM caracas_captures WHERE state='approved')>=(SELECT poster_goal FROM caracas_job WHERE id=1)
+  AND (SELECT max(coalesce(k.at,c.checked)) FROM caracas_captures c LEFT JOIN campaign_credit k ON k.capture=c.id WHERE c.state='approved')<?`
  await stmt(db,`UPDATE caracas_captures SET lat=NULL,lng=NULL WHERE (lat IS NOT NULL OR lng IS NOT NULL)
-  AND ((state='rejected' AND uploaded<?) OR (state='approved' AND ${closed}))`,cutoff).run()
+  AND ((state='rejected' AND uploaded<?) OR (state='approved' AND ${closed}))`,cutoff,now-CAMPAIGN_CLOSED_GPS_GRACE_MS).run()
  // Thumbnail bytes go as soon as the contributor withdraws consent or the photo
  // passes its cutoff. A trigger already does this on update; this sweep catches
  // any row left behind.

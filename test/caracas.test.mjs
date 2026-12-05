@@ -741,10 +741,22 @@ test('retention cutoffs purge photos at 30 days and keep approved GPS only while
  // The open campaign still measures a new photo against the 31-day-old approved spot.
  const near=await send('placement','other',{aiConsent:true,jpeg:frame(7),takenAt:Date.now(),lat:10.4901,lng:-66.89,accuracy:5})
  assert.equal(near.status,422);assert.match((await near.json()).error,/50/)
- // Once the approved count reaches the goal the campaign is closed and approved GPS goes.
+ // Once the approved count reaches the goal, approved GPS stays for the grace period.
+ const {CAMPAIGN_CLOSED_GPS_GRACE_MS}=await import('../src/caracas.js');assert.equal(CAMPAIGN_CLOSED_GPS_GRACE_MS,14*day)
  const approved=raw.prepare("SELECT count(*) n FROM caracas_captures WHERE state='approved'").get().n
+ const goal=raw.prepare('SELECT poster_goal FROM caracas_job WHERE id=1').get().poster_goal
  raw.prepare('UPDATE caracas_job SET poster_goal=? WHERE id=1').run(approved)
  await cleanCaracas(env)
- for(const id of [oldSpot,recheck,recent,shown])assert.equal(row(id).gps,0)
+ for(const id of [oldSpot,recheck,recent,shown])assert.equal(row(id).gps,1)
  assert.equal(row(recent).photo,1)
+ // A top-up inside the window reopens the campaign with its spacing references intact.
+ raw.prepare('UPDATE caracas_job SET poster_goal=? WHERE id=1').run(goal)
+ const reopened=await send('placement','other',{aiConsent:true,jpeg:frame(8),takenAt:Date.now(),lat:10.4901,lng:-66.89,accuracy:5})
+ assert.equal(reopened.status,422);assert.match((await reopened.json()).error,/50/)
+ // Closed again: still kept 12 days after the latest approval, gone after 16.
+ raw.prepare('UPDATE caracas_job SET poster_goal=? WHERE id=1').run(approved)
+ await cleanCaracas(env,now+12*day)
+ for(const id of [oldSpot,recheck,recent,shown])assert.equal(row(id).gps,1)
+ await cleanCaracas(env,now+16*day)
+ for(const id of [oldSpot,recheck,recent,shown])assert.equal(row(id).gps,0)
 })
