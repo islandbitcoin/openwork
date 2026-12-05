@@ -19,7 +19,14 @@ import {jobAdmin,removeMarketJob} from './job-admin.js'
 const json=(o,status=200,headers={})=>new Response(JSON.stringify(o),{status,headers:{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff',...headers}});
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status})};
 const hash=async x=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',typeof x==='string'?new TextEncoder().encode(x):x)),v=>v.toString(16).padStart(2,'0')).join('');
-async function user(req,db){const t=(req.headers.get('Cookie')||'').match(/(?:^|;\s*)ow_session=([a-f\d]{64})(?:;|$)/)?.[1];return t&&await db.prepare('SELECT id FROM workers WHERE token_hash=?').bind(await hash(t)).first('id')}
+// Lifetime of the ow_session cookie, in seconds: 400 days, the longest Max-Age browsers accept.
+// The cookie is a worker's only credential unless they saved a recovery code, so every new,
+// restored and renewed cookie uses this one value, and /api/nostr/status renews it on each visit.
+const SESSION_MAX_AGE=400*24*60*60;
+const sessionCookie=(token,secure=true)=>'ow_session='+token+'; HttpOnly; '+(secure?'Secure; ':'')+'SameSite=Strict; Path=/; Max-Age='+SESSION_MAX_AGE;
+const loopbackPreview=(env,url)=>env.PLANNER_LOCAL==='1'&&url.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(url.hostname);
+const sessionToken=req=>(req.headers.get('Cookie')||'').match(/(?:^|;\s*)ow_session=([a-f\d]{64})(?:;|$)/)?.[1];
+async function user(req,db){const t=sessionToken(req);return t&&await db.prepare('SELECT id FROM workers WHERE token_hash=?').bind(await hash(t)).first('id')}
 async function state(db,id){
  const rows=id?(await db.prepare('SELECT mission,state,count(*) AS n,sum(amount) AS amount FROM submissions WHERE worker=? GROUP BY mission,state').bind(id).all()).results:[];
  const count=m=>rows.find(x=>x.mission===m&&x.state==='accepted')?.n||0;
@@ -135,12 +142,12 @@ export default {async scheduled(event,env,ctx){
   const token=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');
   const r=await db.prepare('UPDATE workers SET token_hash=? WHERE recovery_hash=?').bind(await hash(token),await hash(code)).run();
   if(r.meta.changes!==1)fail(403,'Invalid recovery code.');
-  return json({ok:true},200,{'set-cookie':'ow_session='+token+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=2592000'})
+  return json({ok:true},200,{'set-cookie':sessionCookie(token)})
  }
  if(p==='/api/session'&&method==='POST'){
   if(await user(req,db))return json({ok:true});
-  const t=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');await db.prepare('INSERT INTO workers(id,token_hash,created) VALUES(?,?,?)').bind(crypto.randomUUID(),await hash(t),Date.now()).run();const loopbackPreview=env.PLANNER_LOCAL==='1'&&url.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(url.hostname);
-  return json({ok:true},201,{'set-cookie':'ow_session='+t+'; HttpOnly; '+(loopbackPreview?'':'Secure; ')+'SameSite=Strict; Path=/; Max-Age=2592000'})
+  const t=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');await db.prepare('INSERT INTO workers(id,token_hash,created) VALUES(?,?,?)').bind(crypto.randomUUID(),await hash(t),Date.now()).run();
+  return json({ok:true},201,{'set-cookie':sessionCookie(t,!loopbackPreview(env,url))})
  }
  if(p==='/api/nostr/logout'&&method==='POST'){
   const id=await user(req,db)
@@ -163,7 +170,9 @@ export default {async scheduled(event,env,ctx){
    `).bind(id).first();
    if(needsSetup)auth.earningsSetup=true;
   }
-  return json(auth);
+  // Every app page calls this on load (account.js), so it renews a known worker's cookie:
+  // same token, fresh lifetime, nothing else written. An unknown cookie gets no Set-Cookie.
+  return json(auth,200,id?{'set-cookie':sessionCookie(sessionToken(req),!loopbackPreview(env,url))}:{});
  }
  if(['/api/nostr/challenge','/api/nostr/login'].includes(p)&&method==='POST'){
   const id=await user(req,db);if(!id)fail(401,'Start a worker session first.')
