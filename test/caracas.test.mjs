@@ -764,3 +764,18 @@ test('retention cutoffs purge photos at 30 days and keep approved GPS only while
  await cleanCaracas(env,now+16*day)
  for(const id of [oldSpot,recheck,recent,shown])assert.equal(row(id).gps,0)
 })
+test('approved GPS has a 180-day ceiling even while the campaign stays open below its goal',async()=>{
+ const {send,fund,key,raw,env}=setup();await send('owner','leo',{key});fund();await send('claim','worker',{});await send('claim','other',{})
+ const {CAMPAIGN_APPROVED_GPS_CEILING_MS}=await import('../src/caracas.js');assert.equal(CAMPAIGN_APPROVED_GPS_CEILING_MS,180*day)
+ const now=Date.now(),insert=raw.prepare("INSERT INTO caracas_captures(id,worker,state,lat,lng,accuracy,taken,uploaded,checked,jpeg,digest,ai_consent,gallery_ok) VALUES(?,'worker','approved',?,-66.89,5,1,?,?,NULL,?,1,0)")
+ const add=(age,lat)=>{const id=crypto.randomUUID();insert.run(id,lat,now-age,now-age,id);return id}
+ // Synthetic coordinates only.
+ const stale=add(181*day,10.49),kept=add(179*day,10.5)
+ assert.ok(raw.prepare("SELECT count(*) n FROM caracas_captures WHERE state='approved'").get().n<raw.prepare('SELECT poster_goal FROM caracas_job WHERE id=1').get().poster_goal)
+ await cleanCaracas(env)
+ const gps=id=>raw.prepare('SELECT lat IS NOT NULL AND lng IS NOT NULL AS g FROM caracas_captures WHERE id=?').get(id).g
+ assert.equal(gps(stale),0);assert.equal(gps(kept),1)
+ // The 179-day-old spot is still a spacing reference for the open campaign.
+ const near=await send('placement','other',{aiConsent:true,jpeg:frame(9),takenAt:Date.now(),lat:10.5001,lng:-66.89,accuracy:5})
+ assert.equal(near.status,422);assert.match((await near.json()).error,/50/)
+})

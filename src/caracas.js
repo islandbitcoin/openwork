@@ -21,6 +21,11 @@ export const CAMPAIGN_CAPTURE_RETENTION_MS=30*day
 // A top-up inside this window reopens the campaign with its spacing references
 // intact, so the duplicate-spot check still works (audit: paid campaign placement checks).
 export const CAMPAIGN_CLOSED_GPS_GRACE_MS=14*day
+// Ceiling for approved coordinates, whatever state the campaign is in: they go
+// this long after upload even if the campaign never reaches its goal, so a stalled
+// or abandoned campaign does not keep exact locations indefinitely (owner choice,
+// 2026-12-05). The coarse map cell is kept.
+export const CAMPAIGN_APPROVED_GPS_CEILING_MS=180*day
 const activePlacements="(SELECT count(*) FROM caracas_captures WHERE state!='rejected')"
 function stmt(db,q,...v){const s=db.prepare(q);return v.length?s.bind(...v):s}
 const list=async(db,q,...v)=>(await stmt(db,q,...v).all()).results
@@ -312,10 +317,11 @@ export async function cleanCaracas(env,now=Date.now()){
  // CAMPAIGN_CLOSED_GPS_GRACE_MS more, then go. The coarse map cell is kept.
  // The schema records no "goal reached" time, so the anchor is the latest approval:
  // the credit time, or the check time for an approval without a credit row.
+ // Independently, no approved coordinates outlive CAMPAIGN_APPROVED_GPS_CEILING_MS.
  const closed=`(SELECT count(*) FROM caracas_captures WHERE state='approved')>=(SELECT poster_goal FROM caracas_job WHERE id=1)
   AND (SELECT max(coalesce(k.at,c.checked)) FROM caracas_captures c LEFT JOIN campaign_credit k ON k.capture=c.id WHERE c.state='approved')<?`
  await stmt(db,`UPDATE caracas_captures SET lat=NULL,lng=NULL WHERE (lat IS NOT NULL OR lng IS NOT NULL)
-  AND ((state='rejected' AND uploaded<?) OR (state='approved' AND ${closed}))`,cutoff,now-CAMPAIGN_CLOSED_GPS_GRACE_MS).run()
+  AND ((state='rejected' AND uploaded<?) OR (state='approved' AND ${closed}) OR (state='approved' AND uploaded<?))`,cutoff,now-CAMPAIGN_CLOSED_GPS_GRACE_MS,now-CAMPAIGN_APPROVED_GPS_CEILING_MS).run()
  // Thumbnail bytes go as soon as the contributor withdraws consent or the photo
  // passes its cutoff. A trigger already does this on update; this sweep catches
  // any row left behind.
