@@ -142,6 +142,16 @@ export default {async scheduled(event,env,ctx){
   const t=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');await db.prepare('INSERT INTO workers(id,token_hash,created) VALUES(?,?,?)').bind(crypto.randomUUID(),await hash(t),Date.now()).run();const loopbackPreview=env.PLANNER_LOCAL==='1'&&url.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(url.hostname);
   return json({ok:true},201,{'set-cookie':'ow_session='+t+'; HttpOnly; '+(loopbackPreview?'':'Secure; ')+'SameSite=Strict; Path=/; Max-Age=2592000'})
  }
+ if(p==='/api/nostr/logout'&&method==='POST'){
+  const id=await user(req,db)
+  if(id){
+   // Keep the worker's browser identity, earnings and historical signer.
+   // Revoke active grants and outstanding challenges together.
+   await db.batch(['nostr_login','reviewer_login','map_reviewer_login'].map(table=>
+    db.prepare(`UPDATE ${table} SET nonce=NULL,deadline=0,until_ms=0 WHERE worker=?`).bind(id)))
+  }
+  return json({ok:true})
+ }
  if(p==='/api/nostr/status'&&method==='GET')return json(await identity(env,await user(req,db),true))
  if(['/api/nostr/challenge','/api/nostr/login'].includes(p)&&method==='POST'){
   const id=await user(req,db);if(!id)fail(401,'Start a worker session first.')

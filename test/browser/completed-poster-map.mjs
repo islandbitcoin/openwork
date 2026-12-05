@@ -74,7 +74,7 @@ async function serve(env){
   if(p.startsWith('/api/')){
    const chunks=[];for await(const b of req)chunks.push(b)
    const method=req.method
-   if(method!=='GET')assert(['POST /api/session','POST /api/nostr/challenge','POST /api/nostr/login','POST /api/caracas/review','POST /api/impressions/review','POST /api/recovery/save','POST /api/recovery/restore'].includes(method+' '+p),'unexpected write '+method+' '+p)
+   if(method!=='GET')assert(['POST /api/session','POST /api/nostr/challenge','POST /api/nostr/login','POST /api/nostr/logout','POST /api/caracas/review','POST /api/impressions/review','POST /api/recovery/save','POST /api/recovery/restore'].includes(method+' '+p),'unexpected write '+method+' '+p)
    const response=await worker.fetch(new Request(url,{method,headers:{...req.headers,'x-ow-work-enabled':'yes'},body:chunks.length?Buffer.concat(chunks):undefined}),env)
    res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));return
   }
@@ -300,8 +300,18 @@ async function testLocalAccounts(browser,engine,origin,d){
    await other.getByRole('button',{name:'Save account backup'}).waitFor()
    assert.equal(d.prepare('SELECT pubkey FROM nostr_login WHERE worker=?').get(first.worker).pubkey,first.pubkey)
    await other.getByText('10 sats available',{exact:true}).waitFor()
+   await other.goto(origin+'/#home')
+   await other.getByRole('button',{name:'Sign out',exact:true}).click()
+   await other.locator('[data-account]').getByText('Sign in',{exact:true}).waitFor()
+   assert.equal(await other.getByRole('button',{name:'Sign out',exact:true}).count(),0)
+   await other.goto(origin+'/league#you')
+   await other.getByRole('button',{name:'Continue on this device'}).click()
+   await other.getByText('10 sats available',{exact:true}).waitFor()
+   await other.getByRole('button',{name:'Sign out',exact:true}).click()
+   await other.getByRole('button',{name:'Continue on this device'}).waitFor()
+   assert.equal(await other.getByText('10 sats available',{exact:true}).count(),0)
   }finally{await restored.close()}
-  console.log(engine+' one-click Nostr creation, device sign-in, backup restoration and access to existing earnings PASS')
+  console.log(engine+' one-click Nostr creation, device sign-in, backup restoration, earnings access and sign out from Home and You PASS')
  }finally{await ctx.close()}
 }
 

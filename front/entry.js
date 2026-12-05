@@ -24,7 +24,7 @@ export default {async fetch(request,env) {
  const privateOps=/^\/api\/(?:review|place-review)(?:\/|$)|^\/api\/wallet\/(?:fund|sync|check)$/.test(u.pathname);
  if(privateOps&&!pilot)return res('Not found',404,'text/plain');
  const browse=(['/api/venue/approvals','/api/task-map','/api/caracas/completed-map','/api/caracas/dashboard'].includes(u.pathname)&&request.method==='GET')||read&&(landingAssets.has(u.pathname)||publicAssets.has(u.pathname)||['/api/planner/availability','/api/nostr/status','/api/status','/api/ranks','/api/league','/api/me','/api/admin/jobs','/api/market','/api/caracas','/api/caracas/demo-status','/api/caracas/room'].includes(u.pathname)||/^\/api\/market\/[a-f0-9-]{36}(?:\/(?:media|work|proof\/[a-f0-9-]{36}))?$/.test(u.pathname)||/^\/api\/caracas\/gallery(?:\/[a-f0-9-]{36})?$/.test(u.pathname)||/^\/api\/caracas\/proof\/[a-f0-9-]{36}$/.test(u.pathname));
- if(!paid&&!browse)return res(JSON.stringify({error:'Paid work is not open yet.'}),503,'application/json',{'retry-after':'60'})
+ if(!paid&&!browse&&!(u.pathname==='/api/nostr/logout'&&request.method==='POST'))return res(JSON.stringify({error:'Paid work is not open yet.'}),503,'application/json',{'retry-after':'60'})
  if(u.pathname==='/')u.pathname='/market';else if(['/league','/league/'].includes(u.pathname))u.pathname='/';
  const pass=new Request(u,request);pass.headers.delete('x-ow-pilot');pass.headers.set('x-ow-work-enabled',paid?'yes':'no');pass.headers.set('cookie',(pass.headers.get('cookie')||'').split(';').filter(x=>!x.trim().startsWith('__Host-ow_pilot=')).join(';'))
  return env.BRAIN.fetch(pass)

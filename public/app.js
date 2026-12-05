@@ -1,4 +1,4 @@
-import {account,signIn} from './account.js';
+import {account,configureSignOut,signIn} from './account.js';
 import {setupLanguage} from './language.js';
 import {withdrawForm} from './withdraw.js';
 const $=s=>document.querySelector(s),V=$('#view'),N=$('#notice'),H=$('#heading');let closeCamera=()=>{};let tab='League',epoch=0;
@@ -219,7 +219,11 @@ async function render(t=tab){
    admin.href='/#admin';
    links.append(map,admin);
   }
-  V.append(links);
+  const signOut=btn('Sign out',null,'action secondary'),signOutStatus=node('p');
+  signOutStatus.setAttribute('role','status');
+  configureSignOut(signOut,signOutStatus);
+  links.append(signOut);
+  V.append(links,signOutStatus);
  }
  const s=t==='You'?await api('status'):null;if(epoch!==id)return;
  if(t==='League'){const [lg,all,me]=await Promise.all([api('league'),api('ranks'),api('me').catch(()=>null)]);if(epoch!==id)return;
@@ -234,4 +238,4 @@ async function render(t=tab){
  }catch(e){if(epoch===id){N.textContent=e.message;V.append(btn('Try again',()=>render(t)))}}
 }
 function route(){const t=location.hash.slice(1);render(t==='guide'?'Guide':t==='signin'?'Sign in with Nostr':t==='earnings'?'Earnings':t==='you'?'You':'League')}
-window.addEventListener('hashchange',route);route();
+window.addEventListener('hashchange',route);window.addEventListener('pageshow',event=>{if(event.persisted)route()});route();

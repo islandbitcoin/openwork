@@ -5,6 +5,7 @@ import worker from '../src/worker.js'
 const token='0'.repeat(64), origin='https://brain.openwork.works'
 async function hit(path,opts,env={}){return front.fetch(new Request(origin+path,opts),{BRAIN:{fetch:r=>new Response(r.headers.get('cookie')+' / '+r.headers.get('x-ow-pilot'))},PILOT_TOKEN:token,...env})}
 test('paid work stays closed, authorized pilot reaches same backend, token removed',async()=>{
+ assert.equal((await hit('/api/nostr/logout',{method:'POST'})).status,200)
  assert.equal((await hit('/api/submit')).status,503)
  assert.equal((await hit('/pilot',{method:'POST',body:token,headers:{origin:'https://other.example','content-length':64}})).status,403)
  const r=await hit('/pilot',{method:'POST',body:token,headers:{origin,'content-length':64}})

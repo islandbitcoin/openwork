@@ -743,3 +743,7 @@ poster-strip { position:relative; display:block; min-width:0; padding-top:8px }
 .cr-viewer-toggle:focus-visible{outline:2px solid #e1fa80;outline-offset:-2px}
 .cr-viewer-stage.zoomed .cr-viewer-toggle{width:250%;height:250%;cursor:zoom-out}
 .cr-viewer-hint{margin:0;padding:10px 14px calc(10px + env(safe-area-inset-bottom));text-align:center;font-size:.85rem;color:#9fb3a8}
+
+.home-account-actions{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding:8px clamp(12px,5vw,34px) 0}
+.home-account-actions[hidden],.home-account-actions [role="status"]:empty{display:none}
+.home-account-actions button{min-height:44px}

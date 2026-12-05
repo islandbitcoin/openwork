@@ -10,7 +10,29 @@ export async function account(){
   if(long&&short){long.textContent=full;short.textContent=data.signedIn?'You':'Sign in'}
   else link.textContent=full
  }
+ const homeAction=document.querySelector('[data-home-sign-out]')
+ if(homeAction){
+  homeAction.hidden=!data.signedIn||!['','#home','#work'].includes(location.hash)
+  configureSignOut(homeAction.querySelector('button'),homeAction.querySelector('[role="status"]'))
+ }
  return data
+}
+
+export function configureSignOut(button,status){
+ button.onclick=async()=>{
+  button.disabled=true
+  status.textContent=''
+  try{
+   const response=await fetch('/api/nostr/logout',{
+    method:'POST',cache:'no-store',signal:AbortSignal.timeout(15000)
+   })
+   if(!response.ok)throw new Error()
+   location.reload()
+  }catch{
+   status.textContent='Could not sign out. Try again.'
+   button.disabled=false
+  }
+ }
 }
 export async function signIn(panel,status,done,{local=false,create=false}={}){
  const api=async(path,body)=>{const r=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error('Sign-in failed.');return r.json()}

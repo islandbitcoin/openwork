@@ -51,3 +51,28 @@ test('Hackathon pin credits a fresh in-range photo on submission without an imag
  assert.equal((await call('place-review/next')).status,410)
  assert.equal(d.prepare('SELECT count(*) AS n FROM wallet_payouts').get().n,0)
 })
+
+test('sign out revokes every Nostr grant and challenge without disconnecting the worker balance',async()=>{
+ const db=new DatabaseSync(':memory:')
+ for(const f of fs.readdirSync(new URL('../migrations',import.meta.url)).filter(x=>x.endsWith('.sql')).sort())
+  db.exec(fs.readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'))
+ const env={DB:bind(db)},origin='https://test.invalid'
+ const call=(path,{cookie='',post=false,site=origin}={})=>worker.fetch(new Request(origin+'/api/'+path,{
+  method:post?'POST':'GET',headers:{cookie,origin:site}
+ }),env)
+ const cookie=(await call('session',{post:true})).headers.get('set-cookie').split(';')[0]
+ const workerId=db.prepare('SELECT id FROM workers').get().id
+ const tables=['nostr_login','reviewer_login','map_reviewer_login'],key='c'.repeat(64),until=Date.now()+3600000
+ for(const name of tables)db.prepare('INSERT INTO '+name+' VALUES(?,?,?,?,?)').run(workerId,'challenge',until,key,until)
+ db.exec("UPDATE missions SET budget=30 WHERE id='place'")
+ db.prepare("INSERT INTO submissions(id,worker,mission,amount,stamp,body,hash) VALUES('credited',?,'place',10,0,'{}','proof')").run(workerId)
+ db.exec("UPDATE submissions SET state='accepted' WHERE id='credited'")
+ assert.equal((await call('nostr/logout',{cookie,post:true,site:'https://other.invalid'})).status,403)
+ assert.equal((await (await call('nostr/status',{cookie})).json()).signedIn,true)
+ assert.equal((await call('nostr/logout',{cookie,post:true})).status,200)
+ assert.equal((await call('nostr/logout',{cookie,post:true})).status,200)
+ for(const name of tables)assert.deepEqual({...db.prepare('SELECT pubkey,nonce,deadline,until_ms FROM '+name).get()},{pubkey:key,nonce:null,deadline:0,until_ms:0})
+ assert.equal((await (await call('nostr/status',{cookie})).json()).signedIn,false)
+ assert.equal((await call('wallet/balance',{cookie})).status,401)
+ assert.equal((await (await call('status',{cookie})).json()).earned,10)
+})
