@@ -10,11 +10,14 @@ export async function account(){
   if(long&&short){long.textContent=full;short.textContent=data.signedIn?'You':'Sign in'}
   else link.textContent=full
  }
+ const onHome=['','#home','#work'].includes(location.hash)
  const homeAction=document.querySelector('[data-home-sign-out]')
  if(homeAction){
-  homeAction.hidden=!data.signedIn||!['','#home','#work'].includes(location.hash)
+  homeAction.hidden=!data.signedIn||!onHome
   configureSignOut(homeAction.querySelector('button'),homeAction.querySelector('[role="status"]'))
  }
+ const earningsSetup=document.querySelector('[data-earnings-setup]')
+ if(earningsSetup)earningsSetup.hidden=!onHome||data.earningsSetup!==true
  return data
 }
 

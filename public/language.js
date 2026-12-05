@@ -30,6 +30,9 @@ Invalid account backup.|La copia de seguridad no es válida.
 Use a different browser to restore this account.|Usa otro navegador para recuperar esta cuenta.
 Keep this file private. It can be used to access your account and earnings.|Mantén este archivo en privado. Permite acceder a tu cuenta y a tus ganancias.
 This device has no OpenWork account key.|Este dispositivo no tiene una clave de cuenta de OpenWork.
+Set up your account|Configura tu cuenta
+Set up account|Configurar cuenta
+Sign in to view and withdraw your earnings.|Inicia sesión para ver y retirar tus ganancias.
 Sign out|Cerrar sesión
 Could not sign out. Try again.|No se pudo cerrar la sesión. Inténtalo de nuevo.
 No speech was detected in this video.|No se detectaron voces en este video.

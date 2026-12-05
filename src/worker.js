@@ -152,7 +152,19 @@ export default {async scheduled(event,env,ctx){
   }
   return json({ok:true})
  }
- if(p==='/api/nostr/status'&&method==='GET')return json(await identity(env,await user(req,db),true))
+ if(p==='/api/nostr/status'&&method==='GET'){
+  const id=await user(req,db),auth=await identity(env,id,true);
+  if(id&&!auth.signedIn){
+   const needsSetup=await db.prepare(`
+    SELECT 1 FROM wallet_available
+    WHERE worker=?1 AND sats>0
+      AND NOT EXISTS(SELECT 1 FROM nostr_login WHERE worker=?1 AND pubkey IS NOT NULL)
+      AND NOT EXISTS(SELECT 1 FROM map_reviewer_login WHERE worker=?1 AND pubkey IS NOT NULL)
+   `).bind(id).first();
+   if(needsSetup)auth.earningsSetup=true;
+  }
+  return json(auth);
+ }
  if(['/api/nostr/challenge','/api/nostr/login'].includes(p)&&method==='POST'){
   const id=await user(req,db);if(!id)fail(401,'Start a worker session first.')
   return await reviewerLogin({db,id,scope:'personal',op:p.endsWith('/challenge')?'reviewer-challenge':'reviewer-login',req,now:Date.now(),fail,body,json,hash})

@@ -168,7 +168,10 @@ async function render(t=tab){
  if(t==='Sign in with Nostr'||!auth.signedIn){
   const target=signInReturn(),role=target==='/#testimonial-reviews'?'testimonialReview':['/#poster-dashboard','/#poster-map'].includes(target)?'campaignMap':null,worldSignIn=target==='/dashboard';
   if(auth.signedIn&&(!role||auth[role])&&(!worldSignIn||auth.taskMap)){location.replace(signInReturn()||'#you');return}
-  H.textContent='Sign in with Nostr';const c=box(),panel=node('div',undefined,'profile-signer'),message=node('p');message.setAttribute('role','status')
+  const needsEarningsSetup=auth.earningsSetup===true&&(toEarnings||t==='You')&&!role&&!worldSignIn;
+  H.textContent=needsEarningsSetup?'Set up your account':'Sign in with Nostr';
+  const c=box(),panel=node('div',undefined,'profile-signer'),message=node('p');message.setAttribute('role','status')
+  if(needsEarningsSetup)c.append(node('p','Sign in to view and withdraw your earnings.'));
   const existing=btn('Sign in with Nostr',()=>start({}));
   const local=btn('Continue on this device',()=>start({local:true}));
   const create=btn('Create account',()=>start({local:true,create:true}));

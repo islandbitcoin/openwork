@@ -261,14 +261,20 @@ async function testLocalAccounts(browser,engine,origin,d){
   const page=await ctx.newPage(),captured=[]
   page.setDefaultTimeout(10000)
   page.on('request',r=>{if(r.method()==='POST')captured.push(r.postData()||'')})
-  await page.goto(origin+'/league#you')
+  await page.goto(origin+'/#home')
+  assert.equal(await page.getByRole('link',{name:'Set up account',exact:true}).count(),0)
+  await page.evaluate(()=>fetch('/api/session',{method:'POST'}))
+  const token=(await ctx.cookies(origin)).find(c=>c.name==='ow_session').value
+  const worker=d.prepare('SELECT id FROM workers WHERE token_hash=?').get(createHash('sha256').update(token).digest('hex')).id
+  d.prepare("INSERT INTO submissions(id,worker,mission,amount,stamp,body,hash) SELECT 'signup-legacy-fixture',?,id,reward,1,'{}','signup-legacy-fixture' FROM missions WHERE id='place'").run(worker)
+  d.exec("UPDATE submissions SET state='accepted' WHERE id='signup-legacy-fixture'")
+  await page.reload()
+  await page.getByRole('link',{name:'Set up account',exact:true}).click()
+  await page.getByRole('heading',{name:'Set up your account'}).waitFor()
   await page.getByRole('button',{name:'Create account',exact:true}).click()
   await page.getByRole('button',{name:'Save account backup'}).waitFor()
-  const first=d.prepare('SELECT worker,pubkey FROM nostr_login WHERE pubkey IS NOT NULL ORDER BY rowid DESC LIMIT 1').get()
+  const first=d.prepare('SELECT worker,pubkey FROM nostr_login WHERE worker=?').get(worker)
   assert.match(first.pubkey,/^[a-f0-9]{64}$/)
-  d.prepare("INSERT INTO submissions(id,worker,mission,amount,stamp,body,hash) SELECT 'signup-legacy-fixture',?,id,reward,1,'{}','signup-legacy-fixture' FROM missions WHERE id='place'").run(first.worker)
-  d.exec("UPDATE submissions SET state='accepted' WHERE id='signup-legacy-fixture'")
-  await page.goto(origin+'/league#earnings')
   await page.getByText('10 sats available',{exact:true}).waitFor()
   await page.getByRole('button',{name:'Scan invoice'}).waitFor()
 
@@ -304,6 +310,7 @@ async function testLocalAccounts(browser,engine,origin,d){
    await other.getByRole('button',{name:'Sign out',exact:true}).click()
    await other.locator('[data-account]').getByText('Sign in',{exact:true}).waitFor()
    assert.equal(await other.getByRole('button',{name:'Sign out',exact:true}).count(),0)
+   assert.equal(await other.getByRole('link',{name:'Set up account',exact:true}).count(),0)
    await other.goto(origin+'/league#you')
    await other.getByRole('button',{name:'Continue on this device'}).click()
    await other.getByText('10 sats available',{exact:true}).waitFor()
@@ -311,7 +318,7 @@ async function testLocalAccounts(browser,engine,origin,d){
    await other.getByRole('button',{name:'Continue on this device'}).waitFor()
    assert.equal(await other.getByText('10 sats available',{exact:true}).count(),0)
   }finally{await restored.close()}
-  console.log(engine+' one-click Nostr creation, device sign-in, backup restoration, earnings access and sign out from Home and You PASS')
+  console.log(engine+' one-click Nostr creation, device sign-in, backup restoration, targeted earnings setup, earnings access and sign out from Home and You PASS')
  }finally{await ctx.close()}
 }
 

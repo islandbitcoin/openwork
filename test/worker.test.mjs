@@ -76,3 +76,31 @@ test('sign out revokes every Nostr grant and challenge without disconnecting the
  assert.equal((await call('wallet/balance',{cookie})).status,401)
  assert.equal((await (await call('status',{cookie})).json()).earned,10)
 })
+
+test('account setup is shown only to the browser of an unlinked worker with available earnings',async()=>{
+ const db=new DatabaseSync(':memory:')
+ for(const f of fs.readdirSync(new URL('../migrations',import.meta.url)).filter(x=>x.endsWith('.sql')).sort())
+  db.exec(fs.readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'))
+ const env={DB:bind(db)},origin='https://test.invalid'
+ const call=(path,cookie='',post=false)=>worker.fetch(new Request(origin+'/api/'+path,{
+  method:post?'POST':'GET',headers:{cookie,origin}
+ }),env)
+ const session=async()=>(await call('session','',true)).headers.get('set-cookie').split(';')[0]
+ const status=async cookie=>(await call('nostr/status',cookie)).json()
+ const workerCookie=await session(),id=db.prepare('SELECT id FROM workers').get().id
+ const visitorCookie=await session()
+ assert.equal((await status(workerCookie)).earningsSetup,undefined)
+ db.exec("UPDATE missions SET budget=30 WHERE id='place'")
+ db.prepare("INSERT INTO submissions(id,worker,mission,amount,stamp,body,hash) VALUES('setup',?,'place',10,0,'{}','setup')").run(id)
+ db.exec("UPDATE submissions SET state='accepted' WHERE id='setup'")
+ const targeted=await call('nostr/status',workerCookie)
+ assert.equal(targeted.headers.get('cache-control'),'no-store')
+ assert.deepEqual(await targeted.json(),{signedIn:false,taskMap:false,testimonialReview:false,campaignMap:false,earningsSetup:true})
+ assert.equal((await status(visitorCookie)).earningsSetup,undefined)
+ assert.equal((await status('')).earningsSetup,undefined)
+ db.prepare('INSERT INTO nostr_login VALUES(?,NULL,0,?,?)').run(id,'c'.repeat(64),Date.now()+60000)
+ assert.equal((await status(workerCookie)).earningsSetup,undefined)
+ await call('nostr/logout',workerCookie,true)
+ assert.equal((await status(workerCookie)).earningsSetup,undefined)
+ assert.equal(db.prepare('SELECT sats FROM wallet_available WHERE worker=?').get(id).sats,10)
+})
