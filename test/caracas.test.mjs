@@ -8,6 +8,7 @@ import {syncPosterGallery} from '../src/poster-gallery.js'
 import {decode} from 'fast-png'
 import {createHash} from 'node:crypto'
 import {league} from '../src/league.js'
+import worker from '../src/worker.js'
 const board=async(env,id)=>(await league(new Request('https://local.test/api/league'),env,{id,json:o=>Response.json(o),fail:(status,m)=>{throw Object.assign(Error(m),{status})}})).json()
 const bytes=fs.readFileSync(new URL('./posters.test.mjs',import.meta.url),'utf8').match(/const jpeg='([^']+)'/)[1]
 function frame(i){let a=Buffer.from(bytes,'base64');a[a.indexOf(Buffer.from([255,219]))+5]+=i;return a.toString('base64')}
@@ -635,4 +636,68 @@ test('a concurrent retry or rejection wins over a stale manual approval without 
  assert.equal((await send('review','leo',{id,decision:'accept'})).status,200)
  assert.equal(raw.prepare('SELECT approval_source FROM caracas_captures WHERE id=?').get(id).approval_source,'automatic')
  assert.equal(raw.prepare('SELECT count(*) n FROM campaign_credit').get().n,1)
+})
+
+// Step B: consent while paused, retention cutoffs and cleanup during a pause.
+const day=86400000
+async function sharedPhotos(){
+ const db=setup(),{send,fund,key,env,raw}=db
+ await send('owner','leo',{key});fund();await send('claim','worker',{});await send('claim','other',{})
+ env.AI={run:async()=>clear}
+ const shot={aiConsent:true,shareThumbnail:true,takenAt:Date.now(),lng:-66.89,accuracy:5}
+ const ids=[]
+ for(const [i,actor] of ['worker','other','worker'].entries()){
+  const r=await send('placement',actor,{...shot,lat:10.49+i*.002,jpeg:frame(i)});assert.equal(r.status,201)
+  const {id}=await r.json();assert.equal((await send('review','leo',{id,decision:'accept'})).status,200);ids.push(id)
+ }
+ for(let i=0;i<3;i++)await syncPosterGallery(env)
+ const publicId=id=>raw.prepare('SELECT public_id FROM poster_gallery WHERE capture=?').get(id)?.public_id
+ assert.ok(ids.every(publicId))
+ // A request that arrives while paid work is paused or unfunded.
+ async function paused(op,actor,x,e=env){
+  const req=new Request('https://local.test/api/caracas/'+op,{method:'POST',headers:{origin:'https://local.test','x-ow-work-enabled':'no'}})
+  try{return await caracas(req,e,{id:actor,hash:x=>createHash('sha256').update(x).digest('hex'),fail:(s,m)=>{throw Object.assign(Error(m),{status:s})},json:(o,s)=>Response.json(o,{status:s??200}),body:async()=>x})}catch(err){if(!err.status)throw err;return Response.json({error:err.message},{status:err.status})}
+ }
+ return {...db,ids,publicId,paused}
+}
+test('a contributor takes a shared photo down while work is unfunded; the public link stops at once; only their own photo, and the reviewer still moderates',async()=>{
+ const {send,raw,ids:[mine,theirs,second],publicId,paused}=await sharedPhotos()
+ const link=publicId(mine)
+ assert.equal((await send('gallery/'+link,null)).status,200)
+ // Paid work stays closed while paused.
+ assert.equal((await paused('claim','worker',{})).status,503)
+ assert.equal((await paused('placement','worker',{})).status,503)
+ // No session, a bad id, or someone else's photo: nothing changes.
+ assert.equal((await paused('hide-photo',null,{id:mine})).status,401)
+ assert.equal((await paused('hide-photo','worker',{id:'not-a-capture'})).status,404)
+ assert.equal((await paused('hide-photo','other',{id:mine})).status,404)
+ assert.equal(raw.prepare('SELECT gallery_ok FROM caracas_captures WHERE id=?').get(mine).gallery_ok,1)
+ // The contributor's own take-down works, and the old public link is gone with its bytes.
+ assert.equal((await paused('hide-photo','worker',{id:mine})).status,200)
+ assert.equal((await send('gallery/'+link,null)).status,404)
+ assert.equal(publicId(mine),undefined)
+ assert.equal((await (await send('gallery',null)).json()).photos.includes(link),false)
+ assert.equal((await paused('hide-photo','worker',{id:mine})).status,200)
+ // The campaign reviewer keeps a moderation take-down for any entry.
+ const moderated=publicId(second)
+ assert.equal((await paused('hide-photo','leo',{id:second})).status,200)
+ assert.equal((await send('gallery/'+moderated,null)).status,404)
+ assert.equal((await send('gallery/'+publicId(theirs),null)).status,200)
+ // The contributor's own list stays readable and says work is not being accepted.
+ const view=await(await send('','worker')).json()
+ assert.equal(view.mine.find(r=>r.id===mine).gallery_ok,0)
+})
+test('with the campaign switched off, the worker route still forwards only reading your entries and taking a photo down',async()=>{
+ const {send,raw,env,ids:[,theirs],publicId}=await sharedPhotos()
+ const tok='c'.repeat(64);raw.prepare('UPDATE workers SET token_hash=? WHERE id=?').run(createHash('sha256').update(tok).digest('hex'),'other')
+ const off={...env,CAMPAIGN_ENABLED:'0'},link=publicId(theirs)
+ const call=(path,method='GET',data)=>worker.fetch(new Request('https://local.test/api/caracas'+path,{method,headers:{origin:'https://local.test',cookie:'ow_session='+tok,'content-type':'application/json','x-ow-work-enabled':'no'},body:data?JSON.stringify(data):undefined}),off)
+ const summary=await call('');assert.equal(summary.status,200)
+ const body=await summary.json();assert.equal(body.acceptingWork,false);assert.equal(body.mine.find(r=>r.id===theirs).gallery_ok,1)
+ for(const [path,method] of [['/claim','POST'],['/gallery','GET'],['/gallery/'+link,'GET'],['/proof/'+theirs,'GET'],['/hide-photo','GET']])assert.equal((await call(path,method,method==='POST'?{}:undefined)).status,404)
+ assert.equal((await call('/hide-photo','POST',{id:theirs})).status,200)
+ assert.equal(publicId(theirs),undefined)
+ assert.equal((await send('gallery/'+link,null)).status,404)
+ // Turned back on with intake open, the summary reports work as accepted again.
+ assert.equal((await(await send('','other')).json()).acceptingWork,true)
 })

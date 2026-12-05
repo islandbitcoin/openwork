@@ -68,3 +68,16 @@ test('spectators can only read the exact venue count and load its display assets
  const open={OPEN_FOR_WORK:'yes',BRAIN:{fetch:r=>worker.fetch(r,{})}}
  for(const method of ['POST','PUT','DELETE','HEAD'])assert.equal((await hit('/api/venue/approvals',{method,headers:{origin}},open)).status,405)
 })
+
+test('paused work still forwards consent withdrawal, recovery and access to existing funds, and nothing else new',async()=>{
+ const seen=[],env={BRAIN:{fetch:r=>{seen.push(r.headers.get('x-ow-work-enabled'));return new Response('ok')}}}
+ for(const path of ['/api/caracas/hide-photo','/api/session','/api/recovery/save','/api/recovery/restore','/api/nostr/challenge','/api/nostr/login','/api/wallet/pay','/api/wallet/reconcile'])
+  assert.equal((await hit(path,{method:'POST'},env)).status,200,path)
+ assert.equal((await hit('/api/wallet/balance',{},env)).status,200)
+ assert.equal((await hit('/api/nostr/logout',{method:'POST'},env)).status,200)
+ assert.ok(seen.length&&seen.every(v=>v==='no'))
+ // Linking a payout key is a separate step and is not forwarded here.
+ for(const path of ['/api/wallet/link','/api/caracas/claim','/api/caracas/placement','/api/caracas/hide-photo/x','/api/market'])
+  assert.equal((await hit(path,{method:'POST'},env)).status,503,path)
+ assert.equal((await hit('/api/nostr/logout',{},env)).status,503)
+})

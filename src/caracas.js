@@ -82,7 +82,7 @@ export async function caracas(req,env,c,svc={}){
   }
   const venueOpen=f.status==='funded'&&!await one(db,'SELECT 1 FROM demo_credit LIMIT 1')
   const lease=venueOpen?await one(db,'SELECT worker,created FROM caracas_demo_seat WHERE id=1 AND created>?',now-holdMs):null
-  const t=await tester();return {...(t?{privateTestsRemaining:t.funded?10-t.used:0}:{}),venueOpen:venueOpen&&(!lease||lease.worker===id),myVenueHoldUntil:lease&&lease.worker===id?lease.created+holdMs:null,perWorkerLimit:5,myPlacementsUsed:used,fundedCount:capacity(f),placementsRemaining:Math.max(0,capacity(f)-filled),autoApprove:autoApprove(env),participantCount,state:approved>=row.poster_goal?'completed':f.status==='funded'?(approved>=capacity(f)?'awaiting_funding':'published'):f.totalSats?'checkout':'draft',title:'Coloca un afiche por la libertad de los presos políticos',requester:'Leo L.',count:row.poster_goal,approved,rewardUsd:1,owner,reviewer,nostrReview:!!npub,claimed:!!member,city:rule.city||null,areas:rule.areas,unitSats:f.unitSats||null,totalSats:f.totalSats||null,mine:member?await entries(false):[],reviews:reviewer?await entries(true):[]}
+  const t=await tester();return {acceptingWork:env.CAMPAIGN_ENABLED==='1'&&req.headers.get('x-ow-work-enabled')==='yes',...(t?{privateTestsRemaining:t.funded?10-t.used:0}:{}),venueOpen:venueOpen&&(!lease||lease.worker===id),myVenueHoldUntil:lease&&lease.worker===id?lease.created+holdMs:null,perWorkerLimit:5,myPlacementsUsed:used,fundedCount:capacity(f),placementsRemaining:Math.max(0,capacity(f)-filled),autoApprove:autoApprove(env),participantCount,state:approved>=row.poster_goal?'completed':f.status==='funded'?(approved>=capacity(f)?'awaiting_funding':'published'):f.totalSats?'checkout':'draft',title:'Coloca un afiche por la libertad de los presos políticos',requester:'Leo L.',count:row.poster_goal,approved,rewardUsd:1,owner,reviewer,nostrReview:!!npub,claimed:!!member,city:rule.city||null,areas:rule.areas,unitSats:f.unitSats||null,totalSats:f.totalSats||null,mine:member?await entries(false):[],reviews:reviewer?await entries(true):[]}
  }
  if(op==='gallery'&&req.method==='GET'){
   if(pid){if(!uuid.test(pid))fail(404,'Not found.');const r=await one(db,"SELECT g.thumb FROM poster_gallery g JOIN caracas_captures c ON c.id=g.capture WHERE g.public_id=? AND c.gallery_ok=1 AND c.state='approved' AND c.jpeg IS NOT NULL AND c.checked>=?",pid,now-14*day);if(!r)fail(404,'Not found.');return new Response(new Uint8Array(r.thumb),{headers:{'content-type':'image/png','cache-control':'no-store','x-content-type-options':'nosniff'}})}
@@ -115,6 +115,17 @@ export async function caracas(req,env,c,svc={}){
  }
  if(!post||!['feature','hide-photo','reviewer-login','reviewer-challenge','owner','areas','checkout','sync','claim','placement','review','retry','demo','demo-entry','demo-fund','demo-sync','venue-check','room-claim','room-photo','room-checkout','room-sync'].includes(op))fail(404,'Not found.')
  if(req.headers.get('origin')!==new URL(req.url).origin)fail(403,'Same origin required.')
+ // Withdrawing consent never depends on funding, intake or the campaign switch.
+ // A contributor can hide only their own photo; the campaign reviewer keeps a
+ // moderation take-down for any entry.
+ if(op==='hide-photo'){
+  if(!id)fail(401,'Open a worker session first.')
+  const {id:capture}=await body(req,550)
+  if(!uuid.test(capture||''))fail(404,'No se encontró la entrega.')
+  const r=await stmt(db,'UPDATE caracas_captures SET gallery_ok=0 WHERE id=? AND (worker=? OR ?=1)',capture,id,Number(reviewer)).run()
+  if(!r.meta.changes)fail(404,'No se encontró la entrega.')
+  return json({ok:true})
+ }
  if(req.headers.get('x-ow-work-enabled')!=='yes')fail(503,'Paid work is paused.')
  if(op==='demo-fund'||op==='demo-sync'){
   const {key}=await body(req,300);if(typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key)||await hash(key)!==env.DEMO_FUND_HASH)fail(403,'Invalid funding link.')
@@ -240,7 +251,6 @@ export async function caracas(req,env,c,svc={}){
  const x=await body(req,550);if(!uuid.test(x.id||''))fail(400,'Selecciona una entrega.')
  const entry=await one(db,'SELECT id,state,worker,tries,checked FROM caracas_captures WHERE id=?',x.id)
  if(!entry||(!reviewer&&entry.worker!==id))fail(404,'No se encontró la entrega.')
- if(op==='hide-photo'){await stmt(db,'UPDATE caracas_captures SET gallery_ok=0 WHERE id=?',entry.id).run();return json({ok:true})}
  if(op==='feature'){
   if(!reviewer||entry.worker===id)fail(403,'Reviewer required.')
   await publishPosterThumbnail(env,entry.id)

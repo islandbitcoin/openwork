@@ -115,7 +115,8 @@ export default {async scheduled(event,env,ctx){
   return json({posters:await completedPosterMap(db)})
  }
  if(p==='/api/caracas'||p.startsWith('/api/caracas/')){
-  if(env.CAMPAIGN_ENABLED!=='1')fail(404,'Not open.')
+  // While the campaign is off, a contributor can still read their own entries and take a photo down.
+  if(env.CAMPAIGN_ENABLED!=='1'&&!(p==='/api/caracas/hide-photo'&&method==='POST')&&!(p==='/api/caracas'&&method==='GET'))fail(404,'Not open.')
   return await caracas(req,env,{id:await user(req,db),body,json,fail,hash,wait:ctx?.waitUntil?.bind(ctx)})
  }
  if(p.startsWith('/api/private-venue/'))return await privateVenue(req,env,{id:await user(req,db),json,fail,body,hash})

@@ -146,7 +146,7 @@ export async function showCampaign(root,ownerMode,{api,session,active,onLeave,ke
   overview.classList.add('campaign-overview');
   overview.append(about);
   about.append(n('p',d.requester||'Leo L.','kicker'),n('p','La meta es pegar hasta 250 afiches en Venezuela antes de las 2:00 p. m., hora de Caracas. Máximo cinco por persona.'),n('p','Afiches financiados: '+d.fundedCount+'. Aprobados: '+approved+'.','state'));
-  const open=published&&d.placementsRemaining>0;
+  const open=d.acceptingWork!==false&&published&&d.placementsRemaining>0;
   if((published||complete||d.state==='awaiting_funding')&&Number.isInteger(d.placementsRemaining))about.append(n('p',posterAvailability(d.placementsRemaining),'state'));
   if(d.claimed)about.append(n('p','Has enviado '+used+' de los 5 afiches permitidos por persona.','state'));
   else if(open)about.append(n('p','Puedes aceptar el trabajo mientras queden afiches financiados. Aceptarlo no reserva un afiche.','hint'));
