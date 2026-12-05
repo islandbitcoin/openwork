@@ -864,6 +864,9 @@ Link to your poster (if not attached)|Enlace al afiche (si no lo adjuntas)
 Poster placements|Colocación de afiches
 Require a separate on-site photo for each poster|Pedir una foto en el lugar por cada afiche
 Continue to payment|Continuar al pago
+Too many unpaid drafts or attachments. Try again later.|Hay demasiados borradores o archivos sin pagar. Inténtalo más tarde.
+This unpaid draft expired. Create a new task.|Este borrador sin pagar venció. Crea una tarea nueva.
+A draft that is not paid within seven days is deleted, along with its file.|Un borrador que no se paga en siete días se elimina, junto con su archivo.
 Anyone who opens the published task can download the original file. Photos may include their location. Review the work in this browser. Clearing site data can remove your access.|Quien abra la tarea publicada podrá descargar el archivo original. Las fotos pueden incluir el lugar donde se tomaron. Revisa las entregas en este navegador. Si borras los datos del sitio, puedes perder el acceso.
 Your posts|Tus publicaciones
 Remove file|Quitar archivo

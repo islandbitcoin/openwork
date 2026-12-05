@@ -174,7 +174,8 @@ form.addEventListener('input',e=>{
  draft[key]=fields[key].value;changedDraft();draftSave();showPay();
 });
 const warning=notice(),error=notice('',true),meter=el('progress'),send=el('button','Checking checkout…','action');send.type='submit';send.disabled=true;meter.max=100;meter.hidden=true;meter.setAttribute('aria-label','File upload progress');const storage=el('small','Anyone who opens the published task can download the original file. Photos may include their location. Review the work in this browser. Clearing site data can remove your access.','hint');
-form.append(storage,warning,meter,error,send);root.append(form);let open=null,busy=false,upload;
+const expiry=el('small','A draft that is not paid within seven days is deleted, along with its file.','hint');
+form.append(storage,expiry,warning,meter,error,send);root.append(form);let open=null,busy=false,upload;
 stopPolling=()=>upload?.abort();
 async function getMarket(){try{const m=await api('market');if(!active(g))return;open=m.paidOpen===true;warning.textContent=open?'':'Public checkout is not open yet. You can prepare and keep your draft here.';send.textContent=open?'Continue to payment':'Save draft'}catch(e){if(active(g)){open=null;warning.textContent='Checkout status is unavailable. Your draft stays here.';send.textContent='Try again'}}finally{if(active(g))send.disabled=false}}
 getMarket();

@@ -80,7 +80,7 @@ export async function marketVideo(op,req,env,{id,body,json,fail},validateDraft,i
    const x=JSON.parse(u.draft),listed=await bucket.list({prefix:prefix(ref),limit:parts(u)+1})
    const sizes=new Map(listed.objects.map(o=>[o.key,o.size]))
    if(listed.truncated||sizes.size!==parts(u)||keys(u).some((key,j)=>sizes.get(key)!==expected(u,j+1)))fail(409,'One or more video parts are missing. Retry the upload.')
-   await db.prepare('INSERT INTO market_file_staging(id,created) VALUES(?,?)').bind(task,now).run()
+   await db.prepare('INSERT INTO market_file_staging(id,created,owner,bytes) VALUES(?,?,?,?)').bind(task,now,id,u.bytes).run()
    const video={body:joined(bucket,u,fail,partKey),headers:new Headers({'content-length':String(u.bytes)})}
    // storeVideo validates the full container before it releases the final
    // bytes. Retain normal marketplace download headers for the final object.
@@ -104,5 +104,5 @@ export async function marketVideo(op,req,env,{id,body,json,fail},validateDraft,i
    if(done)return json({id:done})
    throw e
   }
- }catch(e){if(e.status)throw e;fail(503,storageError)}
+ }catch(e){if(e.status)throw e;if(/draft storage limit/.test(String(e)+e.cause))fail(429,'Too many unpaid drafts or attachments. Try again later.');fail(503,storageError)}
 }

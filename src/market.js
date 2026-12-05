@@ -4,6 +4,10 @@ import { marketWork,expireMarketClaims } from './market-work.js'
 import {taskFileType,openAttachment,objectKey,discardAttachment,pruneAttachments,storageError} from './market-attachment.js'
 import {marketVideo,pruneMarketVideos} from './market-video.js'
 import {requirePayouts} from './payout-access.js'
+const storageLimit='Too many unpaid drafts or attachments. Try again later.'
+const expiredDraft='This unpaid draft expired. Create a new task.'
+// Unbilled drafts (no deposit receipt) expire after this long.
+const draftLifeMs=7*86400000
 const fields='t.id,title,details,reward,state,created,published,link,coalesce(f.filename,t.filename) AS filename,coalesce(f.mime,t.mime) AS mime,f.size,poster,(rm.task IS NOT NULL) AS removed'
 const fromTasks=' FROM market_tasks t LEFT JOIN market_task_files f ON f.task=t.id LEFT JOIN market_removals rm ON rm.task=t.id '
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -43,7 +47,7 @@ export async function market(req,env,c,paymentServices={}){
  if(!key&&method==='GET'){
   await expireMarketClaims(db)
   const plannerId=id&&c.requester?await c.requester():null
-  const [list,mine,assigned]=await Promise.all([db.prepare("SELECT "+fields+fromTasks+"WHERE state='published' AND rm.task IS NULL ORDER BY published DESC,id LIMIT 100").all(),id?db.prepare('SELECT '+fields+fromTasks+'WHERE owner IN (?,?) ORDER BY created DESC LIMIT 50').bind(id,plannerId).all():{results:[]},id?db.prepare("SELECT "+fields+fromTasks+"WHERE t.id IN (SELECT task FROM market_attempts WHERE worker=? AND state IN ('claimed','submitted','accepted')) ORDER BY created DESC LIMIT 100").bind(id).all():{results:[]}])
+  const [list,mine,assigned]=await Promise.all([db.prepare("SELECT "+fields+fromTasks+"WHERE state='published' AND rm.task IS NULL ORDER BY published DESC,id LIMIT 100").all(),id?db.prepare('SELECT '+fields+fromTasks+'WHERE owner IN (?,?) AND NOT EXISTS(SELECT 1 FROM market_expired_drafts WHERE task=t.id) ORDER BY created DESC LIMIT 50').bind(id,plannerId).all():{results:[]},id?db.prepare("SELECT "+fields+fromTasks+"WHERE t.id IN (SELECT task FROM market_attempts WHERE worker=? AND state IN ('claimed','submitted','accepted')) ORDER BY created DESC LIMIT 100").bind(id).all():{results:[]}])
   return json({paidOpen:open,tasks:list.results.map(project),mine:mine.results.map(project),assigned:assigned.results.map(project)})
  }
  if(method==='POST'&&!open)fail(503,'Paid work is not open in this browser yet.')
@@ -54,13 +58,13 @@ export async function market(req,env,c,paymentServices={}){
   try{
    const x=validateDraft(upload?upload.meta:await body(req,1415000),fail,upload?.file)
    const dupe=()=>db.prepare('SELECT id FROM market_tasks WHERE owner=? AND request_key=?').bind(id,x.key).first('id')
-   const saved=await dupe();if(saved){if(upload)await upload.drain();return json({id:saved})}
+   const saved=await dupe();if(saved&&await db.prepare('SELECT 1 FROM market_expired_drafts WHERE task=?').bind(saved).first())fail(410,expiredDraft);if(saved){if(upload)await upload.drain();return json({id:saved})}
    const task=crypto.randomUUID(),now=Date.now(),legacy=upload?null:x.file
    const insert=insertDraft(task,id,x,now,legacy)
    try{
     if(upload){
      if(!env.IMPRESSION_VIDEOS)fail(503,storageError)
-     await db.prepare('INSERT INTO market_file_staging(id,created) VALUES(?,?)').bind(task,now).run()
+     await db.prepare('INSERT INTO market_file_staging(id,created,owner,bytes) VALUES(?,?,?,?)').bind(task,now,id,x.file.size).run()
      await upload.store(env.IMPRESSION_VIDEOS,objectKey(task))
      // A reclaimed receipt makes the NOT NULL primary key fail and rolls back
      // the entire batch. No task is visible, or payable, before its file exists.
@@ -68,6 +72,7 @@ export async function market(req,env,c,paymentServices={}){
     }else await insert.run()
    }catch(e){
     if(upload&&env.IMPRESSION_VIDEOS)await discardAttachment(env,task).catch(()=>console.warn('Task attachment cleanup deferred.'))
+    if(/draft storage limit/.test(String(e)+e.cause))fail(429,storageLimit)
     const already=await dupe();if(already)return json({id:already})
     if(upload&&!e.status)fail(503,storageError)
     throw e
@@ -82,6 +87,7 @@ export async function market(req,env,c,paymentServices={}){
  // claims retain their existing browser session checks.
  if(row?.owner.startsWith('planner:')&&c.requester&&await c.requester()===row.owner){id=row.owner;c={...c,id}}
  if(!row||(row.state==='draft'&&row.owner!==id))fail(404,'Task not found.')
+ if(await db.prepare('SELECT 1 FROM market_expired_drafts WHERE task=?').bind(key).first())fail(410,expiredDraft)
  if(row.removed&&row.owner!==id&&(!id||!await db.prepare("SELECT 1 FROM market_attempts WHERE task=? AND worker=? AND state IN ('claimed','submitted','accepted','rejected') LIMIT 1").bind(key,id).first()))fail(404,'Task not found.')
  if(!action&&method==='GET')return json({task:project(row)})
  if(action==='proof')return proof(req,db,c,key,proofId)
@@ -103,8 +109,28 @@ export async function market(req,env,c,paymentServices={}){
  if(action==='checkout'&&!await db.prepare('SELECT 1 FROM market_deposits WHERE task=?').bind(key).first())await requirePayouts(c.payoutsReady,fail,{reward:row.reward})
  return json(await requesterDeposit(env,key,row.reward,{...paymentServices,create:action==='checkout'}))
 }
+async function expireUnpaidDrafts(env,now){
+ const db=env.DB
+ // Only drafts with no deposit receipt, never a paid or disputed job.
+ await db.prepare(`INSERT OR IGNORE INTO market_expired_drafts(task)
+  SELECT t.id FROM market_tasks t WHERE t.state='draft' AND t.created<?
+  AND NOT EXISTS(SELECT 1 FROM market_deposits WHERE task=t.id)
+  AND NOT EXISTS(SELECT 1 FROM market_expired_drafts WHERE task=t.id)
+  ORDER BY t.created LIMIT 50`).bind(now-draftLifeMs).run()
+ await db.prepare(`UPDATE market_tasks SET filename=NULL,mime=NULL,attachment=NULL
+  WHERE id IN(SELECT m.task FROM market_expired_drafts m JOIN market_tasks t ON t.id=m.task
+  WHERE t.attachment IS NOT NULL LIMIT 12)`).run()
+ if(!env.IMPRESSION_VIDEOS)return
+ const {results}=await db.prepare(`SELECT f.task FROM market_task_files f
+  JOIN market_expired_drafts e ON e.task=f.task LIMIT 12`).all()
+ for(const {task} of results){
+  await env.IMPRESSION_VIDEOS.delete(objectKey(task))
+  await db.prepare('DELETE FROM market_task_files WHERE task=?').bind(task).run()
+ }
+}
 export async function syncMarketplace(env){
  const db=env.DB,now=Date.now()
+ await expireUnpaidDrafts(env,now).catch(()=>console.warn('Draft expiry deferred.'))
  await pruneMarketVideos(env,now).catch(()=>console.warn('Task video cleanup deferred.'))
  await pruneAttachments(env,now).catch(()=>console.warn('Task attachment cleanup deferred.'))
  await db.prepare('DELETE FROM market_rate WHERE until_ms<?').bind(now).run()
