@@ -413,7 +413,7 @@ test('larger requester-prepaid earnings can be withdrawn in full in three existi
  Object.assign(h.mint,{ks:issuing.ks,id:issuing.k.id,keys:issuing.k.keys});issuing.now=h.now();
  const service={walletFactory:()=>issuing,now:h.now},api=(worker,path,x)=>{
   const req=new Request(ORIGIN+'/api/market'+path,{method:x?'POST':'GET',headers:{origin:ORIGIN,'x-ow-work-enabled':'yes'}});
-  return market(req,h.env,{id:worker,json:o=>o,fail,body:async()=>x},service);
+  return market(req,h.env,{id:worker,payoutsReady:async()=>true,json:o=>o,fail,body:async()=>x},service);
  };
  const task=await api('a','',{title:'Test job',details:'Test brief',reward:24567,requestKey:crypto.randomUUID()});
  const path='/'+task.id;

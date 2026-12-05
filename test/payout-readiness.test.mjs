@@ -159,3 +159,10 @@ test('the gate fails closed when the readiness check is absent, throws or answer
  assert.equal(d.prepare('SELECT count(*) n FROM market_attempts').get().n,0)
  assert.equal((await marketWork(req('/'+task+'/claim'),env,c('b',ok),task,'claim')).state,'claimed')
 })
+
+test('the requester and the worker see the pause in English and Spanish',async()=>{
+ const {translate}=await import('../public/language.js')
+ const es='Los retiros no están disponibles por ahora. Inténtalo más tarde.'
+ assert.equal(translate(PAYOUTS_UNAVAILABLE,'es'),es)
+ assert.equal(translate(es,'en'),PAYOUTS_UNAVAILABLE)
+})

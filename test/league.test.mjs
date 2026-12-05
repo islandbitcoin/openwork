@@ -32,7 +32,7 @@ function fixture({beforeMigration}={}){
   d.prepare("UPDATE market_deposits SET state='funded' WHERE task=?").run(id)
   return id}
  const work=async(task,action,who,data)=>{const req=new Request(origin+'/api/market/'+task+'/'+action,{method:action==='work'?'GET':'POST',headers:{origin}})
-  try{return await marketWork(req,env,{id:who.id,body:async()=>data??{},json:o=>({status:200,o}),fail:(status,msg)=>{throw Object.assign(Error(msg),{status})}},task,action)}catch(e){if(!e.status)throw e;return {status:e.status,o:{error:e.message}}}}
+  try{return await marketWork(req,env,{id:who.id,payoutsReady:async()=>true,body:async()=>data??{},json:o=>({status:200,o}),fail:(status,msg)=>{throw Object.assign(Error(msg),{status})}},task,action)}catch(e){if(!e.status)throw e;return {status:e.status,o:{error:e.message}}}}
  const done=async(task,owner,w)=>{await work(task,'claim',w);const v=await work(task,'submit',w,{text:'Done.'});return (await work(task,'review',owner,{submission:v.o.submission.id,decision:'accept'})).o}
  return {d,env,person,call,accept,post,work,done,migrate}
 }
