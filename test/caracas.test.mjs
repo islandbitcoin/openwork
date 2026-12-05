@@ -708,9 +708,13 @@ test('scheduled cleanup runs while the campaign is paused and never auto-approve
  await worker.scheduled({scheduledTime:Date.UTC(2026,0,1,0,7)},off,{waitUntil:p=>jobs.push(p)})
  await Promise.allSettled(jobs)
  const row=id=>raw.prepare('SELECT state,jpeg FROM caracas_captures WHERE id=?').get(id)
- assert.equal(row(stale).state,'rejected');assert.equal(row(stale).jpeg,null)
+ // Nobody can review while the campaign is off, so a pending entry keeps its evidence.
+ assert.equal(row(stale).state,'review');assert.ok(row(stale).jpeg)
  assert.equal(row(expired).jpeg,null)
  assert.equal(row(waiting).state,'pass');assert.ok(row(waiting).jpeg)
+ // Back on, the review deadline applies again.
+ await cleanCaracas({...env,CAMPAIGN_ENABLED:'1'})
+ assert.equal(row(stale).state,'rejected');assert.equal(row(stale).jpeg,null)
 })
 test('retention cutoffs purge photos at 30 days and keep approved GPS only while the open campaign needs it for spacing',async()=>{
  const {send,fund,key,raw,env}=setup();await send('owner','leo',{key});fund();await send('claim','worker',{});await send('claim','other',{})

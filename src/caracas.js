@@ -291,11 +291,12 @@ export async function caracas(req,env,c,svc={}){
  if(!credited)fail(409,'Esta entrega no está lista para aprobar. Actualiza el panel.')
  return json({ok:true})
 }
-// Runs on every scheduled tick, paused or not. Only automatic approval needs the
-// campaign to be open for work.
+// Runs on every scheduled tick, paused or not. The review deadline and automatic
+// approval need the campaign to be open: while it is switched off nobody can review,
+// so a pending entry must not be rejected unpaid and lose its evidence.
 export async function cleanCaracas(env,now=Date.now()){
  const db=env.DB,cutoff=now-CAMPAIGN_CAPTURE_RETENTION_MS
- await stmt(db,"UPDATE caracas_captures SET state='rejected',reason='Plazo de revisión vencido.',jpeg=NULL,lat=NULL,lng=NULL WHERE state IN ('checking','review','pass') AND uploaded<?",now-14*day).run()
+ if(env.CAMPAIGN_ENABLED==='1')await stmt(db,"UPDATE caracas_captures SET state='rejected',reason='Plazo de revisión vencido.',jpeg=NULL,lat=NULL,lng=NULL WHERE state IN ('checking','review','pass') AND uploaded<?",now-14*day).run()
  if(env.CAMPAIGN_ENABLED==='1'&&autoApprove(env)){
   const ready=await list(db,"SELECT id FROM caracas_captures WHERE state='pass' ORDER BY uploaded,id LIMIT 24")
   for(const {id} of ready)await autoCredit(db,id)
