@@ -1,3 +1,4 @@
+import {seedPayoutReadiness} from './helpers/payout-readiness.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
@@ -86,7 +87,7 @@ test('task map maps poster placements and Caracas captures to outcomes',async()=
   d.prepare("UPDATE market_deposits SET state='funded' WHERE task=?").run(id)
   return id}
  const work=async(task,action,who,data)=>{const req=new Request(origin+'/api/market/'+task+'/'+action,{method:'POST',headers:{origin}})
-  try{return await marketWork(req,env,{id:who.id,body:async()=>data??{},json:o=>({status:200,o}),fail:(status,msg)=>{throw Object.assign(Error(msg),{status})}},task,action)}catch(e){if(!e.status)throw e;return {status:e.status,o:{error:e.message}}}}
+  try{return await marketWork(req,env,{id:who.id,payoutsReady:async()=>true,body:async()=>data??{},json:o=>({status:200,o}),fail:(status,msg)=>{throw Object.assign(Error(msg),{status})}},task,action)}catch(e){if(!e.status)throw e;return {status:e.status,o:{error:e.message}}}}
  const place=(task,lat,lng)=>{const a=d.prepare('SELECT id FROM market_attempts WHERE task=?').get(task),t=Date.now()
   d.prepare('INSERT INTO market_placements(id,attempt,digest,lat,lng,accuracy,taken,uploaded,permitted,jpeg) VALUES(?,?,?,?,?,5,?,?,1,?)').run(randomUUID(),a.id,createHash('sha256').update(randomUUID()).digest('hex'),lat,lng,t,t,new Uint8Array(32))}
 
@@ -141,7 +142,8 @@ test('task map maps poster placements and Caracas captures to outcomes',async()=
 })
 
 test('only a full admin sign-in can remove a posted task; funds and the original claimant survive',async()=>{
- const d=migrated(),origin='https://test.invalid',env={DB:bind(d)}
+ const d=migrated(),origin='https://test.invalid',env={DB:bind(d),LIVE_PAYMENTS:'on'}
+ seedPayoutReadiness(d)
  const pk=Buffer.from(schnorr.getPublicKey(schnorr.utils.randomSecretKey())),other=Buffer.from(schnorr.getPublicKey(schnorr.utils.randomSecretKey()))
  env.WORLD_MAP_REVIEWER_NPUB=bech32.encode('npub',bech32.toWords(pk))
  const make=(key,scope='nostr_login')=>{

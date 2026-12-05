@@ -9,6 +9,7 @@ import {caracas,cleanCaracas} from './caracas.js'
 import {syncPosterGallery} from './poster-gallery.js'
 import {activateWalletLimit,campaignCheckout,finalPosterFunding,expandTo250} from './campaign-pay.js'
 import {market,syncMarketplace} from './market.js'
+import {payoutsReady,requirePayouts} from './payout-access.js'
 import {locationResult,placeReview} from './place-review.js'
 import {forge} from './forge.js'
 import {funding} from './funding.js'
@@ -80,6 +81,8 @@ export default {async scheduled(event,env,ctx){
  if(p.startsWith('/api/planner/')){const id=await user(req,db);return await planner(req,env,{id,requester:()=>plannerRequester(env,id),body,json,fail})}
  if(p==='/api/review/fund-final-posters'&&method==='POST'){
   if(env.CAMPAIGN_ENABLED!=='1'||!env.REVIEW_TOKEN||req.headers.get('authorization')!=='Bearer '+env.REVIEW_TOKEN)fail(403,'Private operation.')
+  // H3: opening a NEW top-up invoice needs a working withdrawal route; an existing one still syncs.
+  if(!await db.prepare('SELECT 1 FROM poster_topup').first())await requirePayouts(()=>payoutsReady(env),fail)
   return json(await finalPosterFunding(env,{create:true}))
  }
  if(p==='/api/review/activate-campaign-limit'&&method==='POST'){
@@ -124,7 +127,7 @@ export default {async scheduled(event,env,ctx){
  if(p.startsWith('/api/private-venue/'))return await privateVenue(req,env,{id:await user(req,db),json,fail,body,hash})
  if(p==='/api/impressions/events')return await impressionEvent(req,db,{body,fail})
  if(p==='/api/impressions'||p.startsWith('/api/impressions/'))return await impressions(req,env,{id:await user(req,db),json,fail,body,wait:ctx?.waitUntil?.bind(ctx)})
- if(p==='/api/market'||p.startsWith('/api/market/')){const id=await user(req,db);return await market(req,env,{id,requester:()=>plannerRequester(env,id),body,json,fail,hash})}
+ if(p==='/api/market'||p.startsWith('/api/market/')){const id=await user(req,db);return await market(req,env,{id,requester:()=>plannerRequester(env,id),payoutsReady:o=>payoutsReady(env,o),body,json,fail,hash})}
  if(p.startsWith('/api/place-review/')){if(env.PLACE_CHECK==='location')return json({error:'Photo review is disabled for this task.'},410);return await placeReview(req,env,{json,fail,body})}
  if(p==='/api/wallet/fund'||p==='/api/wallet/sync')return await funding(req,env,{json,fail});
  if(p.startsWith('/api/wallet/')){

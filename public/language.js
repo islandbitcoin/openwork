@@ -936,6 +936,7 @@ This amount is too large to record exactly.|Esta cantidad es demasiado grande pa
 Your Lightning provider currently accepts invoices up to {n} sats.|Tu proveedor de Lightning acepta actualmente facturas de hasta {n} sats.
 Your Lightning provider currently requires at least {n} sats.|Tu proveedor de Lightning exige actualmente un mínimo de {n} sats.
 Lightning invoices are temporarily unavailable. Your task is saved.|Las facturas Lightning no están disponibles por el momento. Tu tarea está guardada.
+Withdrawals are temporarily unavailable. Try again later.|Los retiros no están disponibles por ahora. Inténtalo más tarde.
 Checking checkout…|Comprobando la disponibilidad del pago…
 Preparing checkout…|Preparando el pago…
 Checkout status is unavailable. Your draft stays here.|No se pudo comprobar la disponibilidad del pago. Tu borrador sigue aquí.

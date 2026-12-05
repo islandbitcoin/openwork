@@ -1,3 +1,4 @@
+import {seedPayoutReadiness} from './helpers/payout-readiness.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -18,7 +19,8 @@ const draft=(override={})=>({requestKey:crypto.randomUUID(),reward:32,details:'U
 async function fixture(){
  const raw=new DatabaseSync(':memory:');for(const f of fs.readdirSync(new URL('../migrations/',import.meta.url)).filter(f=>f.endsWith('.sql')).sort())raw.exec(fs.readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'))
  const db={prepare(sql){const st=raw.prepare(sql);const b=(...args)=>{const xs=args.map(x=>x instanceof ArrayBuffer?new Uint8Array(x):x);return {bind:b,first:async col=>{const row=st.get(...xs);return col?row?.[col]:row},run:async()=>({meta:{changes:st.run(...xs).changes}}),all:async()=>({results:st.all(...xs)})}};return b()}}
- const origin='https://test.invalid',send=(path,data,cookie='')=>worker.fetch(new Request(origin+'/api/'+path,{method:data?'POST':'GET',headers:{cookie,origin,'content-type':'application/json','x-ow-work-enabled':'yes'},body:data?JSON.stringify(data):undefined}),{DB:db,REVIEW_TOKEN:'test'})
+ seedPayoutReadiness(raw)
+ const origin='https://test.invalid',send=(path,data,cookie='')=>worker.fetch(new Request(origin+'/api/'+path,{method:data?'POST':'GET',headers:{cookie,origin,'content-type':'application/json','x-ow-work-enabled':'yes'},body:data?JSON.stringify(data):undefined}),{DB:db,REVIEW_TOKEN:'test',LIVE_PAYMENTS:'on'})
  const session=async()=>(await send('session',{})).headers.get('set-cookie').split(';')[0],owner=await session(),a=await session(),b=await session()
  async function make(override){
   const r=await send('market',draft(override),owner);assert.equal(r.status,201);const {id}=await r.json()

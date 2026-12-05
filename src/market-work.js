@@ -1,6 +1,7 @@
 // A published task has one paid completion. The task owner and the submitting
 // worker may read that completion. Public responses never include evidence.
 import {placements,placement} from './posters.js'
+import {requirePayouts} from './payout-access.js'
 const posterLifetime=48*60*60*1000
 const lifetime = 30 * 60 * 1000
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
@@ -54,6 +55,8 @@ export async function marketWork(req,env,c,task,action){
   if(view.role==='requester')c.fail(403,'You cannot claim your own task.')
   if(view.mine)return c.json(view)
   if(view.state!=='published')c.fail(409,'This task is no longer available.')
+  // H3: a new claim needs a working withdrawal route. Fails closed.
+  await requirePayouts(c.payoutsReady,c.fail)
   try {
    await db.prepare("INSERT INTO market_attempts(id,task,worker,state,created,expires) VALUES(?,?,?,'claimed',?,?)").bind(crypto.randomUUID(),task,c.id,now,now+(view.required?posterLifetime:lifetime)).run()
   }catch(e){

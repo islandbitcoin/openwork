@@ -4,6 +4,7 @@ import {addCaptionStates,captionHeaders,removeDeclinedCaptions,reviewerCaptions,
 import {storeVideo,playVideo} from './impression-video.js'
 import {lockedDeposit} from './market-pay.js'
 import {signedKey,campaignReviewer} from './reviewer.js'
+import {payoutsReady,isReady} from './payout-access.js'
 async function testimonialAlias(worker){
  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('openwork:testimonial-worker:v1:'+worker))
  return Array.from(new Uint8Array(digest,0,4),b=>b.toString(16).padStart(2,'0')).join('').toUpperCase()
@@ -20,7 +21,11 @@ async function approvedVideos(db){
 }
 export async function syncImpressions(env){
  const p=await env.DB.prepare('SELECT unit FROM impression_price WHERE id=1').first()
- if(p)return lockedDeposit(env,'leo-impressions-v1',5*p.unit,{create:true,unitSats:p.unit})
+ if(!p)return
+ // H3: a NEW testimonial invoice waits for a working withdrawal route (fails closed).
+ // An invoice that already exists keeps syncing.
+ if(!await env.DB.prepare("SELECT 1 FROM impression_deposit WHERE task='leo-impressions-v1'").first()&&!await isReady(()=>payoutsReady(env)))return
+ return lockedDeposit(env,'leo-impressions-v1',5*p.unit,{create:true,unitSats:p.unit})
 }
 export async function impressions(req,env,{id,json,fail,body,wait}){
  const db=env.DB,url=new URL(req.url),op=url.pathname.split('/')[3]||''

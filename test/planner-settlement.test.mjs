@@ -1,3 +1,4 @@
+import {seedPayoutReadiness} from './helpers/payout-readiness.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -11,6 +12,7 @@ function fixture(t){
   const d=new DatabaseSync(':memory:'); t.after(()=>d.close())
   const folder=new URL('../migrations/',import.meta.url)
   for(const name of fs.readdirSync(folder).filter(n=>n.endsWith('.sql')).sort())d.exec(fs.readFileSync(new URL(name,folder),'utf8'))
+  seedPayoutReadiness(d)
   let gate=null
   const db={
     prepare(sql){
@@ -44,7 +46,7 @@ function fixture(t){
     const form=body instanceof FormData
     const response=await app.fetch(new Request(base+'/api/'+path,{method:body===undefined?'GET':'POST',
       headers:{origin:base,cookie,...(!form?{'content-type':'application/json'}:{}),'x-ow-work-enabled':marketWork?'yes':'no'},
-      body:body===undefined?undefined:form?body:JSON.stringify(body)}),marketWork?{...previewEnv,PLANNER_LOCAL:'0'}:previewEnv)
+      body:body===undefined?undefined:form?body:JSON.stringify(body)}),marketWork?{...previewEnv,PLANNER_LOCAL:'0',LIVE_PAYMENTS:'on'}:previewEnv)
     return {status:response.status,body:response.headers.get('content-type')?.includes('json')?await response.json():await response.text(),
       cookie:response.headers.get('set-cookie')?.split(';')[0]}
   }

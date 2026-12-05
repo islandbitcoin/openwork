@@ -14,7 +14,7 @@ async function fixture(){
  const mint=new Fake(),{d,db}=await dbFixture(mint),objects=new Map()
  const bucket={async put(k,s){objects.set(k,Buffer.from(await new Response(s).arrayBuffer()))},async get(k){const b=objects.get(k);return b&&{size:b.length,body:new Blob([b]).stream()}},async delete(k){objects.delete(k)}}
  const env={DB:db,IMPRESSION_VIDEOS:bucket,WALLET_KEY:'f3'.repeat(32)}
- const call=(id,req)=>market(req,env,{id,fail,body:r=>r.json(),json:(data,status=200)=>Response.json(data,{status})},{walletFactory:()=>mint,now:()=>mint.now})
+ const call=(id,req)=>market(req,env,{id,payoutsReady:async()=>true,fail,body:r=>r.json(),json:(data,status=200)=>Response.json(data,{status})},{walletFactory:()=>mint,now:()=>mint.now})
  function post(x,b,id='a',opts={}){
   const bytes=Buffer.concat([header(x),b]),chunks=[]
   for(let i=0;i<bytes.length;i+=opts.stride||65536)chunks.push(bytes.subarray(i,i+(opts.stride||65536)))

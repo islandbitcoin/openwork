@@ -31,7 +31,7 @@ async function fixture(options){
  const env={DB:db,IMPRESSION_VIDEOS:bucket,WALLET_KEY:'f3'.repeat(32)}
  const call=(path,id='a',{method='GET',data,headers,stream}={})=>{
   const req=new Request('https://example.test/api/market'+path,{method,...(data!=null?{body:data}:{}),...(stream?{duplex:'half'}:{}),headers:{'x-ow-work-enabled':'yes',...headers}})
-  return market(req,env,{id,body:r=>r.json(),fail,json:(v,status=200)=>Response.json(v,{status})},{walletFactory:()=>mint,now:()=>mint.now})
+  return market(req,env,{id,payoutsReady:async()=>true,body:r=>r.json(),fail,json:(v,status=200)=>Response.json(v,{status})},{walletFactory:()=>mint,now:()=>mint.now})
  }
  const post=(op,x,id,headers)=>call('/upload-'+op,id,{method:'POST',data:JSON.stringify(x),headers:{'content-type':'application/json',...headers}}).then(r=>r.json())
  const part=(u,i,data,id,headers)=>call('/upload-part?uploadId='+u.uploadId+'&part='+i,id,{method:'POST',data,headers,stream:!!data?.getReader}).then(r=>r.json())

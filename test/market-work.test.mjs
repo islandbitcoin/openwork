@@ -30,7 +30,7 @@ function fixture(){
  }
  async function call(task,action,id,data){
   const req=new Request('https://test.invalid/api/market/'+task+'/'+action,{method:action==='work'?'GET':'POST',headers:{origin:'https://test.invalid'}})
-  try{return await marketWork(req,{DB:db},{id,body:async()=>data??{},json:o=>({status:200,o}),fail:(status,msg)=>{throw Object.assign(Error(msg),{status})}},task,action)}
+  try{return await marketWork(req,{DB:db},{id,payoutsReady:async()=>true,body:async()=>data??{},json:o=>({status:200,o}),fail:(status,msg)=>{throw Object.assign(Error(msg),{status})}},task,action)}
   catch(e){if(!e.status)throw e;return {status:e.status,o:{error:e.message}}}
  }
  return {d,db,owner,a,b,worker,draft,deposit,fund,call,cap}

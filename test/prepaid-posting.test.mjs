@@ -10,7 +10,7 @@ test('a saved 2,100-sat job can be prepaid alongside 2,001 sats in outstanding i
  const fails=(code,message)=>{throw Object.assign(Error(message),{status:code})}
  async function call(worker,path,body){
   const req=new Request(origin+'/api/market'+path,{method:body==null?'GET':'POST',headers:{origin,'x-ow-work-enabled':'yes'}})
-  return market(req,env,{id:worker,json:o=>o,body:async()=>body,fail:fails},{walletFactory:()=>mint,now:()=>mint.now})
+  return market(req,env,{id:worker,payoutsReady:async()=>true,json:o=>o,body:async()=>body,fail:fails},{walletFactory:()=>mint,now:()=>mint.now})
  }
  const draft=(worker,reward)=>call(worker,'',{title:'Public notice',details:'Photograph the posted notice.',reward,requestKey:crypto.randomUUID()})
  const other=await draft('b',2001);assert.equal((await call('b','/'+other.id+'/checkout',{})).status,'unpaid')

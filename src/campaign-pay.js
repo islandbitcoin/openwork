@@ -1,5 +1,6 @@
 // Operator activation is explicit. No flag, rate polling or requester payment tops up the wallet.
 import {lockedDeposit} from './market-pay.js'
+import {payoutsReady,isReady} from './payout-access.js'
 const ID='venue-caracas-60-v1'
 const priceFeeds=['https://api.exchange.coinbase.com/products/BTC-USD/ticker','https://api.kraken.com/0/public/Trades?pair=XBTUSD&count=1']
 const problem=(msg,status=503)=>{throw Object.assign(new Error(msg),{status})}
@@ -92,5 +93,8 @@ export async function expandTo250(env,deps={}){
  if(!await db.prepare("SELECT 1 FROM poster_250_intent WHERE NOT EXISTS(SELECT 1 FROM poster_250 WHERE state='funded')").first())return
  const b=await readBundle(env)
  if(b.status!=='funded'||!await db.prepare("SELECT 1 FROM poster_topup WHERE state='funded'").first())problem('Previous 150 posters must be funded.')
+ // H3: a NEW expansion invoice waits for a working withdrawal route (fails closed).
+ // An invoice that already exists keeps syncing.
+ if(!await db.prepare('SELECT 1 FROM poster_250').first()&&!await isReady(deps.payoutsReady??(()=>payoutsReady(env))))return
  return lockedDeposit(env,'venezuela-next-100',100*b.unitSats,{...deps,unitSats:b.unitSats,create:true})
 }

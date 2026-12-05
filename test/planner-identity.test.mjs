@@ -1,3 +1,4 @@
+import {seedPayoutReadiness} from './helpers/payout-readiness.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
@@ -17,7 +18,7 @@ function fixture(t){
    return {bind,all:()=>({results:st.all(...v)}),first:k=>{const row=st.get(...v);return k?row?.[k]:row},run:()=>({meta:{changes:st.run(...v).changes}})}}
   return bind()
  },batch(xs){d.exec('BEGIN');try{const res=xs.map(x=>x.run());d.exec('COMMIT');return res}catch(e){d.exec('ROLLBACK');throw e}}}
- const env={DB:db,PLANNER_ENABLED:'1',LIVE_PAYMENTS:'off',PLANNER_GUIDE_CATALOG:'1'}
+ const env={DB:db,PLANNER_ENABLED:'1',LIVE_PAYMENTS:'on',PLANNER_GUIDE_CATALOG:'1'}
  const call=(p,cookie='',data)=>{const form=data instanceof FormData;return worker.fetch(new Request(origin+'/api/'+p,{method:data===undefined?'GET':'POST',headers:{origin,cookie,'x-ow-work-enabled':'yes',...(form?{}:{'content-type':'application/json'})},body:data===undefined?undefined:form?data:JSON.stringify(data)}),env)}
  const session=async()=>(await call('session','',{})).headers.get('set-cookie').split(';')[0]
  async function login(cookie,secret){
@@ -106,6 +107,7 @@ test('regular marketplace workers get only attached files during an entitled cla
  p=await ok(await call(url+'/approve',organizer,{rev:p.rev}))
  p=await ok(await call(url+'/tasks/design/handoff',organizer,{rev:p.rev}));const job=p.marketId,files='planner/work/'+job+'/files'
  // Only the in-memory test ledger is seeded. No live mint or payment call.
+ seedPayoutReadiness(d)
  const amount=d.prepare('SELECT reward FROM market_tasks WHERE id=?').get(job).reward
  d.exec("INSERT INTO wallet_keysets(id,unit,input_fee_ppk,keys,added) VALUES('test-local','sat',0,'{}',0)")
  d.prepare("INSERT INTO market_deposits(task,amount,state,quote_enc,invoice,payment_hash,expiry,created) VALUES(?,?,'open','test','no invoice','no hash',1,0)").run(job,amount)

@@ -3,6 +3,7 @@ import { requesterDeposit } from './market-pay.js'
 import { marketWork,expireMarketClaims } from './market-work.js'
 import {taskFileType,openAttachment,objectKey,discardAttachment,pruneAttachments,storageError} from './market-attachment.js'
 import {marketVideo,pruneMarketVideos} from './market-video.js'
+import {requirePayouts} from './payout-access.js'
 const fields='t.id,title,details,reward,state,created,published,link,coalesce(f.filename,t.filename) AS filename,coalesce(f.mime,t.mime) AS mime,f.size,poster,(rm.task IS NOT NULL) AS removed'
 const fromTasks=' FROM market_tasks t LEFT JOIN market_task_files f ON f.task=t.id LEFT JOIN market_removals rm ON rm.task=t.id '
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -97,6 +98,9 @@ export async function market(req,env,c,paymentServices={}){
  if(['claim','submit','review','work','placement'].includes(action))return marketWork(req,env,c,key,action)
  if(!['checkout','sync'].includes(action)||method!=='POST')fail(405,'Unsupported request.')
  if(row.owner!==id)fail(404,'Task not found.')
+ // H3: only a checkout that would open a NEW deposit is gated. Sync, and a
+ // checkout for a task that already has a deposit row, keep their path out.
+ if(action==='checkout'&&!await db.prepare('SELECT 1 FROM market_deposits WHERE task=?').bind(key).first())await requirePayouts(c.payoutsReady,fail,{reward:row.reward})
  return json(await requesterDeposit(env,key,row.reward,{...paymentServices,create:action==='checkout'}))
 }
 export async function syncMarketplace(env){

@@ -18,6 +18,10 @@ test('Task and file are private before a verified payment; returning owner recov
  const session=async()=>(await call('session',{})).headers.get('set-cookie').split(';')[0],owner=await session(),other=await session()
  assert.equal((await call('market',x,owner,false)).status,503)
  const created=await call('market',x,owner);assert.equal(created.status,201);const {id}=await created.json();assert.equal((await(await call('market',x,owner)).json()).id,id)
+ // H3: no payout route in this fixture, so a new checkout stops before any invoice exists.
+ const blocked=await call('market/'+id+'/checkout',{},owner);assert.equal(blocked.status,503)
+ assert.equal((await blocked.json()).error,'Withdrawals are temporarily unavailable. Try again later.')
+ assert.equal(d.prepare('SELECT count(*) n FROM market_deposits').get().n,0)
  const task='market/'+id;assert.equal((await call(task,null,other)).status,404);assert.equal((await call(task+'/media',null,other)).status,404)
  assert.equal((await(await call(task+'/media',null,owner)).text()),'View the noticeboard.');assert.equal((await(await call('market',null,owner)).json()).mine.length,1)
  const publicList=await(await call('market')).json();assert.equal(publicList.tasks.length,0);assert.deepEqual(publicList.assigned,[]);assert.deepEqual(publicList.mine,[]);assert(!('maxReward' in publicList))
