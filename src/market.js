@@ -1,4 +1,4 @@
-import {posterConfig,proof} from './posters.js'
+import {posterConfig,proof,purgeMarketProof} from './posters.js'
 import { requesterDeposit } from './market-pay.js'
 import { marketWork,expireMarketClaims } from './market-work.js'
 import {taskFileType,openAttachment,objectKey,discardAttachment,pruneAttachments,storageError} from './market-attachment.js'
@@ -105,6 +105,7 @@ export async function syncMarketplace(env){
  await pruneAttachments(env,now).catch(()=>console.warn('Task attachment cleanup deferred.'))
  await db.prepare('DELETE FROM market_rate WHERE until_ms<?').bind(now).run()
  await expireMarketClaims(db)
+ await purgeMarketProof(db,now).catch(()=>console.warn('Poster proof cleanup deferred.'))
  const rows=(await db.prepare("SELECT d.task,d.amount,d.expiry,d.state FROM market_deposits d LEFT JOIN market_sync s ON d.task=s.task WHERE d.state!='funded' AND coalesce(s.next_check,0)<=? ORDER BY coalesce(s.next_check,0) LIMIT 4").bind(now).all()).results
  for(const d of rows){await db.prepare('INSERT INTO market_sync(task,next_check) VALUES(?,?) ON CONFLICT(task) DO UPDATE SET next_check=excluded.next_check').bind(d.task,now+(d.state==='open'&&d.expiry*1000<now?3600000:60000)).run()
  try{await requesterDeposit(env,d.task,d.amount,{create:false})}catch{console.warn('Marketplace payment check deferred.')}}

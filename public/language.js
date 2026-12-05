@@ -383,6 +383,7 @@ Withdraw photo sharing permission|Retirar permiso para mostrar la foto
 Your poster placements|Tus colocaciones de afiches
 Work is paused. You can see your submissions and withdraw permission to show a photo.|El trabajo está en pausa. Puedes ver tus entregas y retirar el permiso para mostrar una foto.
 View my placements|Ver mis colocaciones
+Photo {n}: removed when its retention period ended.|Foto {n}: eliminada al vencer el plazo de conservación.
 When your phone asks for your location, tap Allow.|Cuando tu teléfono te pida acceso a tu ubicación, toca Permitir.
 Open the job board|Abrir la lista de tareas
 Photograph a room poster|Fotografía un afiche de la sala

@@ -90,9 +90,23 @@ export function verifyPosterCapture(rule,x,seen,{now,opens,closes},fail){
  else if(!posterInside(rule,x))fail(422,'Your location and its accuracy range must fit inside the target area.')
  if(seen.some(p=>metres(p,x)<50+p.accuracy+x.accuracy))fail(422,'Move at least 50 metres from the other placement, allowing for GPS accuracy.')
 }
+// Retention period for marketplace poster proof. The owner reviews this at the
+// product gate. Proof goes this long after the attempt is decided (accepted and
+// paid, rejected, or expired). A submitted attempt is still under review and keeps
+// everything. The attempt row and the earnings ledger are never touched.
+export const MARKET_PROOF_RETENTION_MS=30*86400000
+// The table requires a photo blob and coordinates, so purged proof keeps a fixed
+// 16-byte zero placeholder, the coarse 0.1-degree map cell, the largest allowed
+// accuracy and the capture day. The digest stays so a photo cannot be reused.
+const purgedPhoto='zeroblob(16)'
+export async function purgeMarketProof(db,now=Date.now(),limit=200){
+ return (await db.prepare(`UPDATE market_placements SET jpeg=${purgedPhoto},lat=round(lat,1),lng=round(lng,1),accuracy=100,taken=taken-taken%86400000
+  WHERE id IN (SELECT p.id FROM market_placements p JOIN market_attempts a ON a.id=p.attempt
+   WHERE a.state IN ('accepted','rejected','expired') AND a.decided<? AND p.jpeg!=${purgedPhoto} LIMIT ?)`).bind(now-MARKET_PROOF_RETENTION_MS,limit).run()).meta.changes
+}
 export async function placements(db,attempt){
- const rows=await db.prepare('SELECT id FROM market_placements WHERE attempt=? ORDER BY uploaded,id').bind(attempt).all()
- return rows.results.map(p=>({id:p.id}))
+ const rows=await db.prepare(`SELECT id,jpeg=${purgedPhoto} AS purged FROM market_placements WHERE attempt=? ORDER BY uploaded,id`).bind(attempt).all()
+ return rows.results.map(p=>p.purged?{id:p.id,purged:true}:{id:p.id})
 }
 export async function placement(req,env,c,task,rule){
  if(req.method!=='POST')c.fail(405,'Use POST.')
@@ -131,7 +145,7 @@ export async function placement(req,env,c,task,rule){
 }
 export async function proof(req,db,c,task,id){
  if(req.method!=='GET'||!c.id||!uuid.test(id))c.fail(404,'Photo not found.')
- const row=await db.prepare("SELECT p.jpeg FROM market_placements p JOIN market_attempts a ON a.id=p.attempt JOIN market_tasks t ON t.id=a.task WHERE p.id=? AND t.id=? AND (t.owner=? OR (a.worker=? AND (a.state IN ('submitted','accepted') OR (a.state='claimed' AND a.expires>?))))").bind(id,task,c.id,c.id,Date.now()).first()
+ const row=await db.prepare("SELECT p.jpeg FROM market_placements p JOIN market_attempts a ON a.id=p.attempt JOIN market_tasks t ON t.id=a.task WHERE p.id=? AND t.id=? AND (t.owner=? OR (a.worker=? AND (a.state IN ('submitted','accepted') OR (a.state='claimed' AND a.expires>?)))) AND p.jpeg!="+purgedPhoto).bind(id,task,c.id,c.id,Date.now()).first()
  if(!row)c.fail(404,'Photo not found.')
  return new Response(new Uint8Array(row.jpeg),{headers:{'content-type':'image/jpeg','content-disposition':'inline; filename="placement.jpg"','cache-control':'private, no-store','content-security-policy':"sandbox; default-src 'none'",'x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin','referrer-policy':'no-referrer'}})
 }

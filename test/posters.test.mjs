@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import {DatabaseSync} from 'node:sqlite'
 import worker from '../src/worker.js'
 import {validateDraft} from '../src/market.js'
-import {posterInside} from '../src/posters.js'
+import {posterInside,purgeMarketProof,MARKET_PROOF_RETENTION_MS} from '../src/posters.js'
+import {syncMarketplace} from '../src/market.js'
 import {expireMarketClaims} from '../src/market-work.js'
 const jpeg='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/wAALCAAYABgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APMtI/hrudI/hrutI/hrwzSP4a7nSP4a7rSP4a8M0j+Gu50j+Gu60j+Gv//Z'
 function frame(n=0,comment=false){
@@ -98,4 +99,43 @@ test('a nationwide generic poster job uses the same land and GPS check on the ph
   else{assert.equal(phone,null);assert.equal(result.status,201)}
  }
  assert.equal((await(await t.send('work',null,a)).json()).placements.length,2)
+})
+
+test('marketplace poster proof is purged 30 days after a final decision; open reviews and the earnings record stay',async()=>{
+ const {raw,db,owner,a,b,make}=await fixture(),day=86400000
+ assert.equal(MARKET_PROOF_RETENTION_MS,30*day)
+ const one={poster:{requester:'Demo stall',count:1,areas:[{lat:5,lng:10,radius:300}]}}
+ // Synthetic media only: the shared test frame and invented coordinates.
+ const place=async(t,cookie,n)=>{const r=await t.send('placement',{lat:5.00123,lng:10.00045,accuracy:3,takenAt:Date.now(),permitted:true,jpeg:frame(n)},cookie);assert.equal(r.status,201);return (await r.json()).placements[0].id}
+ const paid=await make(one);await paid.send('claim',{},a);const paidProof=await place(paid,a,1)
+ const answer=await(await paid.send('submit',{text:'Placed.'},a)).json()
+ assert.equal((await paid.send('review',{submission:answer.submission.id,decision:'accept'},owner)).status,200)
+ const open=await make(one);await open.send('claim',{},b);const openProof=await place(open,b,2)
+ assert.equal((await open.send('submit',{text:'Placed.'},b)).status,200)
+ const lapsed=await make(one),claim=await(await lapsed.send('claim',{},a)).json();const lapsedProof=await place(lapsed,a,3)
+ await expireMarketClaims(db,claim.claimExpires+1)
+ const before=raw.prepare('SELECT id,digest,uploaded FROM market_placements ORDER BY id').all()
+ const ledger=()=>raw.prepare("SELECT sum(amount) n FROM submissions WHERE state='accepted'").get().n
+ // The scheduled sync calls the purge; nothing is old enough yet.
+ await syncMarketplace({DB:db})
+ assert.equal(await purgeMarketProof(db,Date.now()+29*day),0)
+ assert.equal((await paid.send('proof/'+paidProof,null,owner)).status,200)
+ const later=claim.claimExpires+31*day
+ assert.equal(await purgeMarketProof(db,later),2)
+ assert.equal(await purgeMarketProof(db,later),0)
+ const row=id=>raw.prepare('SELECT lat,lng,accuracy,taken,length(jpeg) AS size,digest FROM market_placements WHERE id=?').get(id)
+ for(const id of [paidProof,lapsedProof]){
+  const r=row(id);assert.equal(r.size,16);assert.equal(r.lat,5);assert.equal(r.lng,10);assert.equal(r.accuracy,100);assert.equal(r.taken%day,0)
+ }
+ assert.ok(row(openProof).size>100);assert.equal(row(openProof).lat,5.00123)
+ // Digests stay, so a purged photo still cannot count twice.
+ assert.deepEqual(raw.prepare('SELECT id,digest,uploaded FROM market_placements ORDER BY id').all(),before)
+ assert.equal((await paid.send('proof/'+paidProof,null,owner)).status,404)
+ assert.equal((await paid.send('proof/'+paidProof,null,a)).status,404)
+ assert.equal((await lapsed.send('proof/'+lapsedProof,null,owner)).status,404)
+ assert.equal((await open.send('proof/'+openProof,null,owner)).status,200)
+ assert.deepEqual((await(await paid.send('work',null,owner)).json()).placements,[{id:paidProof,purged:true}])
+ // The durable earnings record is untouched.
+ assert.equal(ledger(),32)
+ assert.equal(raw.prepare("SELECT state FROM market_attempts WHERE task=?").get(paid.id).state,'accepted')
 })

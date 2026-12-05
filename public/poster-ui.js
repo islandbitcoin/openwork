@@ -46,10 +46,10 @@ export function posterBrief(t){
  const map=n('div',undefined,'poster-map-slot');c.append(map);mapInto(map,{areas:p.areas||[],city:p.city,editable:false,onChange:()=>{}});return c
 }
 export function proofList(task,work){
- const box=n('section',undefined,'card poster-proofs');box.lang='es';const ids=(work.placements||[]).map(p=>p.id).filter(idOK);box.append(n('h2',ids.length+' de '+task.poster.count+' colocaciones registradas'));
+ const box=n('section',undefined,'card poster-proofs');box.lang='es';const kept=(work.placements||[]).filter(p=>idOK(p.id)),ids=kept.map(p=>p.id);box.append(n('h2',ids.length+' de '+task.poster.count+' colocaciones registradas'));
  if(!ids.length)return box;
  box.append(n('p','Se verificaron la hora, el GPS y la separación entre colocaciones. Comprueba en las fotos que el afiche coincide y se instaló correctamente. El GPS del teléfono, por sí solo, no prueba la colocación ni la autorización.','hint'));
- const grid=n('div',undefined,'proof-grid');for(const [i,id] of ids.entries()){const group=n('details'),s=n('summary','Foto '+(i+1)),url='/api/market/'+encodeURIComponent(task.id)+'/proof/'+id;group.append(s);
+ const grid=n('div',undefined,'proof-grid');for(const [i,id] of ids.entries()){if(kept[i].purged===true){grid.append(n('p','Foto '+(i+1)+': eliminada al vencer el plazo de conservación.','hint'));continue}const group=n('details'),s=n('summary','Foto '+(i+1)),url='/api/market/'+encodeURIComponent(task.id)+'/proof/'+id;group.append(s);
  group.addEventListener('toggle',()=>{if(!group.open||group.querySelector('img'))return;const image=n('img');image.alt='Afiche instalado, colocación '+(i+1);image.src=url;image.loading='lazy';image.referrerPolicy='no-referrer';const fallback=link('Abrir foto en una pestaña nueva',url);fallback.target='_blank';fallback.rel='noopener noreferrer';group.append(image,fallback)});grid.append(group)}box.append(grid);return box
 }
 async function inArea(rule,p){
