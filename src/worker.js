@@ -143,7 +143,9 @@ export default {async scheduled(event,env,ctx){
  if(p==='/api/recovery/restore'&&method==='POST'){
   const {code}=await body(req,256);if(typeof code!=='string'||!/^[a-f0-9]{64}$/.test(code))fail(403,'Invalid recovery code.');
   const token=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');
-  const r=await db.prepare('UPDATE workers SET token_hash=? WHERE recovery_hash=?').bind(await hash(token),await hash(code)).run();
+  // One statement: the code is spent as the credential rotates, so it works once even under a race.
+  // Migration 0052 revokes every Nostr grant and challenge on that rotation.
+  const r=await db.prepare('UPDATE workers SET token_hash=?,recovery_hash=NULL WHERE recovery_hash=?').bind(await hash(token),await hash(code)).run();
   if(r.meta.changes!==1)fail(403,'Invalid recovery code.');
   return json({ok:true},200,{'set-cookie':sessionCookie(token)})
  }

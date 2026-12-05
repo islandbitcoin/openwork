@@ -104,3 +104,131 @@ test('account setup is shown only to the browser of an unlinked worker with avai
  assert.equal((await status(workerCookie)).earningsSetup,undefined)
  assert.equal(db.prepare('SELECT sats FROM wallet_available WHERE worker=?').get(id).sats,10)
 })
+
+// Audit H2: a recovery restore is a new browser credential. It spends the code and
+// signs out every Nostr grant and challenge until the signer signs again.
+async function recoveryFixture(){
+ const {createHash}=await import('node:crypto'),{schnorr}=await import('@noble/curves/secp256k1.js'),{bech32}=await import('@scure/base')
+ const db=new DatabaseSync(':memory:')
+ for(const f of fs.readdirSync(new URL('../migrations',import.meta.url)).filter(x=>x.endsWith('.sql')).sort())
+  db.exec(fs.readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'))
+ const key=()=>schnorr.utils.randomSecretKey(),hex=secret=>Buffer.from(schnorr.getPublicKey(secret)).toString('hex')
+ const npub=secret=>bech32.encode('npub',bech32.toWords(schnorr.getPublicKey(secret)))
+ const admin=key(),campaign=key(),additional=key()
+ // Like bind(), plus read batches, which the job dashboard uses.
+ const read=sql=>/^\s*(select|with)\b/i.test(sql)
+ const DB={async batch(q){db.exec('BEGIN');try{const out=q.map(s=>s.step());db.exec('COMMIT');return out}catch(e){db.exec('ROLLBACK');throw e}},prepare(sql){
+  const st=db.prepare(sql),b=(...v)=>({bind:b,first:async k=>{const r=st.get(...v);return k?(r?.[k]??null):r||null},all:async()=>({results:st.all(...v)}),
+   run:async()=>({meta:{changes:st.run(...v).changes}}),step:()=>read(sql)?{results:st.all(...v),meta:{}}:{results:[],meta:{changes:st.run(...v).changes}}})
+  return b()}}
+ const env={DB,LIVE_PAYMENTS:'on',PLANNER_ENABLED:'1',CAMPAIGN_ENABLED:'1',WORLD_MAP_REVIEWER_NPUB:npub(admin),
+  CARACAS_REVIEWER_NPUB:npub(campaign),CARACAS_ADDITIONAL_REVIEWER_NPUB:npub(additional)},origin='https://test.invalid'
+ const call=(path,cookie='',data)=>worker.fetch(new Request(origin+'/api/'+path,{method:data?'POST':'GET',
+  headers:{cookie,origin,'content-type':'application/json','x-ow-work-enabled':'yes'},body:data?JSON.stringify(data):undefined}),env)
+ const session=async()=>(await call('session','',{})).headers.get('set-cookie').split(';')[0]
+ const challenge=async(cookie,prefix='nostr/')=>(await call(prefix+'challenge',cookie,{})).json()
+ const sign=(event,secret)=>{
+  event.pubkey=hex(secret)
+  event.id=createHash('sha256').update(JSON.stringify([0,event.pubkey,event.created_at,event.kind,event.tags,event.content])).digest('hex')
+  event.sig=Buffer.from(schnorr.sign(Buffer.from(event.id,'hex'),secret)).toString('hex')
+  return {event}
+ }
+ const login=async(cookie,secret,prefix='nostr/')=>(await call(prefix+'login',cookie,sign(await challenge(cookie,prefix),secret))).status
+ const status=async cookie=>(await call('nostr/status',cookie)).json()
+ const workerOf=()=>db.prepare('SELECT id FROM workers ORDER BY rowid DESC').get().id
+ const earn=(id,n)=>{
+  db.exec("UPDATE missions SET budget=budget+10 WHERE id='place'")
+  db.prepare("INSERT INTO submissions(id,worker,mission,amount,stamp,body,hash) VALUES(?,?,'place',10,0,'{}',?)").run('earned-'+n,id,'proof-'+n)
+  db.prepare("UPDATE submissions SET state='accepted' WHERE id=?").run('earned-'+n)
+ }
+ const restore=async code=>{const r=await call('recovery/restore','',{code});return {status:r.status,cookie:r.headers.get('set-cookie')?.split(';')[0]}}
+ const saveCode=async cookie=>(await(await call('recovery/save',cookie,{})).json()).code
+ const row=(table,id)=>({...db.prepare('SELECT pubkey,nonce,deadline,until_ms FROM '+table+' WHERE worker=?').get(id)})
+ // The job dashboard's campaign summary needs a funded campaign; only its sign-in gate matters here.
+ const adminJobs=async(cookie,body)=>{env.CAMPAIGN_ENABLED='0';try{const r=await call('admin/jobs',cookie);return body?r.json():r.status}finally{env.CAMPAIGN_ENABLED='1'}}
+ return {db,call,adminJobs,session,challenge,sign,login,status,workerOf,earn,restore,saveCode,row,key,hex,admin,campaign,additional}
+}
+
+test('recovery spends its code once and signs out every role and challenge, keeping the historical signer',async()=>{
+ const f=await recoveryFixture(),{call,adminJobs,status,login,restore,saveCode,row,hex}=f
+ // Worker A: personal sign-in with the admin key (admin, planner organizer) plus the legacy task-map sign-in.
+ const a=await f.session(),aid=f.workerOf();f.earn(aid,1)
+ assert.equal(await login(a,f.admin),200);assert.equal(await login(a,f.admin,'task-map/'),200)
+ // Worker B: the additional poster reviewer. Worker C: the campaign reviewer, no personal sign-in.
+ const b=await f.session(),bid=f.workerOf();assert.equal(await login(b,f.additional),200)
+ const c=await f.session(),cid=f.workerOf();assert.equal(await login(c,f.campaign,'caracas/reviewer-'),200)
+ assert.deepEqual(await status(a),{signedIn:true,taskMap:true,testimonialReview:false,campaignMap:false})
+ assert.equal(await adminJobs(a),200)
+ assert.equal((await call('planner/campaigns',a)).status,200)
+ assert.equal((await call('task-map',a)).status,200)
+ assert.equal((await call('wallet/balance',a)).status,200)
+ assert.equal((await status(b)).campaignMap,true)
+ assert.equal((await status(c)).testimonialReview,true)
+ // The operator's earnings setup cohort: A and B have signed in, C has only a campaign sign-in.
+ f.db.prepare('INSERT INTO earnings_setup_baseline VALUES(1,?)').run(Date.now())
+ for(const id of [aid,bid,cid])f.db.prepare('INSERT INTO earnings_setup_cohort VALUES(?)').run(id)
+ const counts={total:3,signedIn:2,needsSetup:1,withdrew:0}
+ assert.deepEqual({...(await adminJobs(a,true)).earningsSetup},counts)
+ const codes=[await saveCode(a),await saveCode(b),await saveCode(c)]
+ // Challenges outstanding at the moment of recovery.
+ const personal=await f.challenge(a),world=await f.challenge(a,'task-map/'),campaign=await f.challenge(c,'caracas/reviewer-')
+ // Two restores race on one code: exactly one wins.
+ const race=await Promise.all([restore(codes[0]),restore(codes[0])])
+ assert.deepEqual(race.map(r=>r.status).sort(),[200,403])
+ const a2=race.find(r=>r.status===200).cookie
+ assert.equal((await restore(codes[0])).status,403)
+ assert.equal(f.db.prepare('SELECT recovery_hash FROM workers WHERE id=?').get(aid).recovery_hash,null)
+ const b2=(await restore(codes[1])).cookie,c2=(await restore(codes[2])).cookie
+ assert.equal((await restore(codes[1])).status,403);assert.equal((await restore(codes[2])).status,403)
+ // Rows stay, with the signer, so admin counts and the setup prompt still see a past sign-in.
+ for(const [table,id,secret] of [['nostr_login',aid,f.admin],['map_reviewer_login',aid,f.admin],['nostr_login',bid,f.additional],['reviewer_login',cid,f.campaign]])
+  assert.deepEqual(row(table,id),{pubkey:hex(secret),nonce:null,deadline:0,until_ms:0})
+ // The recovered browser holds no role until its signer signs again.
+ assert.deepEqual(await status(a2),{signedIn:false,taskMap:false,testimonialReview:false,campaignMap:false})
+ assert.equal(await adminJobs(a2),401)
+ assert.equal((await call('planner/campaigns',a2)).status,401)
+ assert.equal((await call('task-map',a2)).status,403)
+ assert.equal((await call('wallet/balance',a2)).status,401)
+ assert.equal((await status(b2)).campaignMap,false)
+ assert.equal((await status(c2)).testimonialReview,false)
+ assert.equal((await(await call('status',a2)).json()).earned,10)
+ // The previous browsers are signed out.
+ for(const old of [a,b,c]){
+  assert.deepEqual(await status(old),{signedIn:false,taskMap:false,testimonialReview:false,campaignMap:false})
+  assert.equal((await call('recovery/save',old,{})).status,401)
+ }
+ assert.equal(await adminJobs(a),401)
+ // Challenges issued before the recovery are dead, whoever signs them.
+ assert.equal((await call('nostr/login',a2,f.sign(personal,f.admin))).status,403)
+ assert.equal((await call('task-map/login',a2,f.sign(world,f.admin))).status,403)
+ assert.equal((await call('caracas/reviewer-login',c2,f.sign(campaign,f.campaign))).status,403)
+ assert.equal(row('nostr_login',aid).until_ms,0)
+ // A known worker who signed in before is not shown the first-time setup prompt.
+ assert.equal((await status(a2)).earningsSetup,undefined)
+ // Signing again restores each role in the recovered browser.
+ assert.equal(await login(a2,f.admin),200);assert.equal(await login(c2,f.campaign,'caracas/reviewer-'),200)
+ assert.deepEqual(await status(a2),{signedIn:true,taskMap:true,testimonialReview:false,campaignMap:false})
+ assert.equal(await adminJobs(a2),200)
+ assert.deepEqual({...(await adminJobs(a2,true)).earningsSetup},counts)
+ assert.equal((await status(c2)).testimonialReview,true)
+ assert.equal((await(await call('wallet/balance',a2)).json()).available,10)
+})
+
+test('a legacy worker with only a recovery code restores, signs in with any key, sees the balance and can withdraw',async()=>{
+ const f=await recoveryFixture(),{call,status,restore}=f
+ const legacy=await f.session(),id=f.workerOf();f.earn(id,1)
+ assert.equal((await status(legacy)).earningsSetup,true)
+ const code=await f.saveCode(legacy)
+ const restored=(await restore(code)).cookie
+ assert.equal((await restore(code)).status,403)
+ assert.equal((await status(legacy)).earningsSetup,undefined)
+ assert.equal((await status(restored)).earningsSetup,true)
+ assert.equal((await call('wallet/balance',restored)).status,401)
+ assert.equal(await f.login(restored,f.key()),200)
+ assert.equal((await status(restored)).signedIn,true)
+ assert.equal((await(await call('wallet/balance',restored)).json()).available,10)
+ assert.equal((await call('wallet/pay',restored,{})).status,400) // Past every sign-in gate, at invoice validation.
+ assert.equal((await call('wallet/pay',legacy,{})).status,401)
+ // A new code can be saved for the next recovery.
+ assert.match(await f.saveCode(restored),/^[a-f0-9]{64}$/)
+})
