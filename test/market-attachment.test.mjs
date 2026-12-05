@@ -244,3 +244,20 @@ test('drafts saved before the migration get seven days from the migration, in bo
  assert.equal(d.prepare('SELECT attachment FROM market_tasks WHERE id=?').get(row).attachment,null)
  assert.equal(used(d,'a'),0)
 })
+
+test('a planner stage of more than 15 drafts is accepted and its unpaid drafts do not expire',async()=>{
+ const {d,env}=await fixture(),owner='planner:organizer',campaign=crypto.randomUUID()
+ d.prepare('INSERT INTO workers(id,token_hash,created) VALUES(?,?,1)').run(owner,'planner-token')
+ d.prepare("INSERT INTO planner_campaigns(id,owner,rev,plan,provider,updated_at,operation) VALUES(?,?,1,'{}','test',1,'op')").run(campaign,owner)
+ // The handoff inserts every unit in one statement; the 15-draft cap must not abort it.
+ const units=Array.from({length:20},()=>({id:crypto.randomUUID(),key:crypto.randomUUID()}))
+ d.prepare("INSERT INTO market_tasks(id,owner,title,details,reward,created,request_key) SELECT json_extract(j.value,'$.id'),?,'t','d',1000,1,json_extract(j.value,'$.key') FROM json_each(?) j").run(owner,JSON.stringify(units))
+ d.prepare("INSERT INTO planner_handoffs(campaign,task_id,created_rev,unit_index,market_id,shared_ids) SELECT ?,'place',1,j.key,json_extract(j.value,'$.id'),'[]' FROM json_each(?) j").run(campaign,JSON.stringify(units))
+ d.exec('UPDATE market_draft_expiry_start SET at=1')
+ await syncMarketplace(env)
+ assert.equal(d.prepare('SELECT count(*) n FROM market_expired_drafts').get().n,0)
+ // An ordinary requester is still capped at 15.
+ const task=n=>d.prepare("INSERT INTO market_tasks(id,owner,title,details,reward,created,request_key) VALUES(?,'b','t','d',1000,?,?)").run(crypto.randomUUID(),Date.now(),'cap'+n)
+ for(let n=0;n<15;n++)task(n)
+ assert.throws(()=>task(99),/draft storage limit/)
+})

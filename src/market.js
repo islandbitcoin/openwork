@@ -111,12 +111,15 @@ export async function market(req,env,c,paymentServices={}){
 }
 async function expireUnpaidDrafts(env,now){
  const db=env.DB
- // Only drafts with no deposit receipt, never a paid or disputed job. A draft
+ // Only drafts with no deposit receipt, never a paid or disputed job. Planner
+ // handoffs hold no file, never saw the notice and reserve campaign units, so
+ // they are not expired here. A draft
  // saved before 0053.sql counts its seven days from the migration; with no
  // start row the comparison is NULL and nothing expires.
  await db.prepare(`INSERT OR IGNORE INTO market_expired_drafts(task)
   SELECT t.id FROM market_tasks t WHERE t.state='draft' AND t.created<?1
   AND (SELECT at FROM market_draft_expiry_start WHERE id=1)<?1
+  AND NOT EXISTS(SELECT 1 FROM planner_handoffs WHERE market_id=t.id)
   AND NOT EXISTS(SELECT 1 FROM market_deposits WHERE task=t.id)
   AND NOT EXISTS(SELECT 1 FROM market_expired_drafts WHERE task=t.id)
   ORDER BY t.created LIMIT 50`).bind(now-draftLifeMs).run()

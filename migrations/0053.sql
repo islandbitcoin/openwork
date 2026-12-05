@@ -35,7 +35,9 @@ WHEN NOT EXISTS(SELECT 1 FROM market_video_uploads WHERE owner=NEW.owner AND req
  OR NEW.bytes+coalesce((SELECT sum(bytes) FROM market_unpaid_storage WHERE owner=NEW.owner),0)>900000000
  THEN RAISE(ABORT,'draft storage limit') END;
 END;
-CREATE TRIGGER limit_market_drafts BEFORE INSERT ON market_tasks WHEN NEW.state='draft' BEGIN
+-- Planner organizers stage up to 1,000 file-free drafts per campaign in one batch
+-- (src/planner-api.js handoff, its own caps). Their 'planner:' owner is server-made.
+CREATE TRIGGER limit_market_drafts BEFORE INSERT ON market_tasks WHEN NEW.state='draft' AND NEW.owner NOT LIKE 'planner:%' BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM market_tasks t WHERE t.owner=NEW.owner AND t.state='draft'
  AND NOT EXISTS(SELECT 1 FROM market_expired_drafts e WHERE e.task=t.id))>=15
  OR (NEW.attachment IS NOT NULL AND
