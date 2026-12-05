@@ -49,8 +49,14 @@ async function inspect(env,id,judge=judgePoster,credit=campaignCredit){
  const lock=await stmt(d,"UPDATE caracas_captures SET state='checking',checked=?,tries=tries+1 WHERE id=? AND tries<3 AND (state='review' OR (state='checking' AND checked<=?)) RETURNING jpeg,tries",now,id,now-120000).first()
  if(!lock)return
  let result;try{result=await judge(env,new Uint8Array(lock.jpeg))}catch{}
- const state=result?.status==='pass'?'pass':result?.status==='reject'?'rejected':'review'
- const reason=String(result?.reason||'La verificación no fue concluyente.').slice(0,250)
+ let state=result?.status==='pass'?'pass':result?.status==='reject'?'rejected':'review'
+ let reason=String(result?.reason||'La verificación no fue concluyente.').slice(0,250)
+ // The duplicate-spot check skips an approved capture whose coordinates were
+ // purged, so it could not see that spot. A photo that would pass automatically
+ // goes to manual review instead (owner choice, 2026-12-05).
+ if(state==='pass'&&await one(d,"SELECT 1 FROM caracas_captures WHERE state='approved' AND (lat IS NULL OR lng IS NULL) LIMIT 1")){
+  state='review';reason='No se pudo comprobar la distancia con afiches aprobados anteriores. Requiere revisión manual.'
+ }
  const updated=await stmt(d,"UPDATE caracas_captures SET state=?,reason=?,model=?,jpeg=CASE WHEN ?='rejected' THEN NULL ELSE jpeg END,lat=CASE WHEN ?='rejected' THEN NULL ELSE lat END,lng=CASE WHEN ?='rejected' THEN NULL ELSE lng END WHERE id=? AND state='checking' AND tries=?",state,reason,String(result?.model||'').slice(0,120),state,state,state,id,lock.tries).run()
  if(state==='pass'&&updated.meta.changes&&autoApprove(env))await autoCredit(d,id,credit)
 }

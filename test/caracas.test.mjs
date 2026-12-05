@@ -779,3 +779,25 @@ test('approved GPS has a 180-day ceiling even while the campaign stays open belo
  const near=await send('placement','other',{aiConsent:true,jpeg:frame(9),takenAt:Date.now(),lat:10.5001,lng:-66.89,accuracy:5})
  assert.equal(near.status,422);assert.match((await near.json()).error,/50/)
 })
+test('a late top-up after the GPS grace period sends a passing photo to manual review; intact references still auto-pass',async()=>{
+ const {send,fund,key,raw,env}=setup();env.CARACAS_AUTO_APPROVE='1';env.LIVE_PAYMENTS='on'
+ await send('owner','leo',{key});fund();await send('claim','worker',{});await send('claim','other',{})
+ const shot=(i,lat)=>({aiConsent:true,jpeg:frame(20+i),takenAt:Date.now(),lat,lng:-66.89,accuracy:5})
+ const state=async r=>{assert.equal(r.status,201);const {id}=await r.json();return raw.prepare('SELECT state,reason,lat IS NOT NULL AS gps FROM caracas_captures WHERE id=?').get(id)}
+ // Intact references: a passing photo far from them is approved automatically.
+ assert.equal((await state(await send('placement','worker',shot(0,10.49)))).state,'approved')
+ assert.equal((await state(await send('placement','worker',shot(1,10.5)))).state,'approved')
+ // The goal is reached, then the grace period runs out and the approved GPS goes.
+ const goal=raw.prepare('SELECT poster_goal FROM caracas_job WHERE id=1').get().poster_goal
+ raw.prepare('UPDATE caracas_job SET poster_goal=2 WHERE id=1').run()
+ await cleanCaracas(env,Date.now()+16*day)
+ assert.equal(raw.prepare("SELECT count(*) n FROM caracas_captures WHERE state='approved' AND lat IS NULL").get().n,2)
+ // A top-up reopens the campaign. A photo on the old spot cannot be compared, so
+ // it is neither refused as if the spot were at 0,0 nor passed automatically.
+ raw.prepare('UPDATE caracas_job SET poster_goal=? WHERE id=1').run(goal)
+ const late=await state(await send('placement','other',shot(2,10.4901)))
+ assert.equal(late.state,'review');assert.match(late.reason,/distancia/)
+ assert.equal(raw.prepare("SELECT count(*) n FROM campaign_credit").get().n,2)
+ await cleanCaracas(env)
+ assert.equal(raw.prepare("SELECT count(*) n FROM caracas_captures WHERE state='approved'").get().n,2)
+})

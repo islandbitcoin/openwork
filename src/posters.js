@@ -88,7 +88,10 @@ export function verifyPosterCapture(rule,x,seen,{now,opens,closes},fail){
   fail(422,'Wait for a location fix accurate to 100 metres or better.')
  if(rule.city==='venezuela'){const issue=venezuelaPosterIssue(x.lat,x.lng,x.accuracy);if(issue)fail(422,issue)}
  else if(!posterInside(rule,x))fail(422,'Your location and its accuracy range must fit inside the target area.')
- if(seen.some(p=>metres(p,x)<50+p.accuracy+x.accuracy))fail(422,'Move at least 50 metres from the other placement, allowing for GPS accuracy.')
+ // A reference whose coordinates were purged is not a place: metres() would read
+ // NULL as 0. It is skipped here, and the caller must not pass the photo
+ // automatically when any reference was skipped (see inspect() in caracas.js).
+ if(seen.some(p=>Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&metres(p,x)<50+p.accuracy+x.accuracy))fail(422,'Move at least 50 metres from the other placement, allowing for GPS accuracy.')
 }
 // Retention period for marketplace poster proof. The owner reviews this at the
 // product gate. Proof goes this long after the attempt is decided (accepted and

@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import {DatabaseSync} from 'node:sqlite'
 import worker from '../src/worker.js'
 import {validateDraft} from '../src/market.js'
-import {posterInside,purgeMarketProof,MARKET_PROOF_RETENTION_MS} from '../src/posters.js'
+import {posterInside,purgeMarketProof,MARKET_PROOF_RETENTION_MS,verifyPosterCapture} from '../src/posters.js'
 import {syncMarketplace} from '../src/market.js'
 import {expireMarketClaims} from '../src/market-work.js'
 const jpeg='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/wAALCAAYABgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APMtI/hrudI/hrutI/hrwzSP4a7nSP4a7rSP4a8M0j+Gu50j+Gu60j+Gv//Z'
@@ -140,4 +140,11 @@ test('marketplace poster proof is purged 30 days after a final decision; open re
  // The durable earnings record is untouched.
  assert.equal(ledger(),32)
  assert.equal(raw.prepare("SELECT state FROM market_attempts WHERE task=?").get(paid.id).state,'accepted')
+})
+test('the spacing check never measures against a purged reference as if it were at 0,0',()=>{
+ const fail=(status,m)=>{throw Object.assign(Error(m),{status})},now=Date.now(),open={now,opens:now-60000,closes:now+60000}
+ const rule={areas:[{lat:0.0003,lng:0,radius:1000}]},x={lat:0.0003,lng:0,accuracy:5,takenAt:now}
+ assert.doesNotThrow(()=>verifyPosterCapture(rule,x,[{lat:null,lng:null,accuracy:5}],open,fail))
+ // A real reference at the same distance is still enforced.
+ assert.throws(()=>verifyPosterCapture(rule,x,[{lat:0,lng:0,accuracy:5}],open,fail),/50 metres/)
 })
