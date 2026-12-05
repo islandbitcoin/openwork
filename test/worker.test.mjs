@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import fs from 'node:fs'
 import worker from '../src/worker.js'
+import {dbFixture} from './helpers/campaign-ledger.mjs'
+import {Fake,invoice,meltMint} from './helpers/cashu.mjs'
 function bind(db){return{async batch(q){db.exec('BEGIN');try{const result=[];for(const stmt of q)result.push(await stmt.run());db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}},prepare(sql){const stmt=db.prepare(sql);const b=(...vars)=>({bind:b,first:async k=>{const row=stmt.get(...vars);return k?(row?.[k]??null):row||null},all:async()=>({results:stmt.all(...vars)}),run:async()=>({meta:{changes:stmt.run(...vars.map(x=>x instanceof ArrayBuffer?new Uint8Array(x):x)).changes}})});return b()}}}
 test('real Worker handler enforces private review, funding, sessions, duplication, recovery and earned credit',async()=>{
  const db=new DatabaseSync(':memory:');for(const f of fs.readdirSync(new URL('../migrations',import.meta.url)).filter(x=>x.endsWith('.sql')).sort())db.exec(fs.readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'))
@@ -107,10 +109,11 @@ test('account setup is shown only to the browser of an unlinked worker with avai
 
 // Audit H2: a recovery restore is a new browser credential. It spends the code and
 // signs out every Nostr grant and challenge until the signer signs again.
-async function recoveryFixture(){
+// `given`: a database that already holds every migration (and, for a withdrawal, a funded wallet).
+async function recoveryFixture(given){
  const {createHash}=await import('node:crypto'),{schnorr}=await import('@noble/curves/secp256k1.js'),{bech32}=await import('@scure/base')
- const db=new DatabaseSync(':memory:')
- for(const f of fs.readdirSync(new URL('../migrations',import.meta.url)).filter(x=>x.endsWith('.sql')).sort())
+ const db=given||new DatabaseSync(':memory:')
+ if(!given)for(const f of fs.readdirSync(new URL('../migrations',import.meta.url)).filter(x=>x.endsWith('.sql')).sort())
   db.exec(fs.readFileSync(new URL('../migrations/'+f,import.meta.url),'utf8'))
  const key=()=>schnorr.utils.randomSecretKey(),hex=secret=>Buffer.from(schnorr.getPublicKey(secret)).toString('hex')
  const npub=secret=>bech32.encode('npub',bech32.toWords(schnorr.getPublicKey(secret)))
@@ -146,7 +149,7 @@ async function recoveryFixture(){
  const row=(table,id)=>({...db.prepare('SELECT pubkey,nonce,deadline,until_ms FROM '+table+' WHERE worker=?').get(id)})
  // The job dashboard's campaign summary needs a funded campaign; only its sign-in gate matters here.
  const adminJobs=async(cookie,body)=>{env.CAMPAIGN_ENABLED='0';try{const r=await call('admin/jobs',cookie);return body?r.json():r.status}finally{env.CAMPAIGN_ENABLED='1'}}
- return {db,call,adminJobs,session,challenge,sign,login,status,workerOf,earn,restore,saveCode,row,key,hex,admin,campaign,additional}
+ return {db,env,call,adminJobs,session,challenge,sign,login,status,workerOf,earn,restore,saveCode,row,key,hex,admin,campaign,additional}
 }
 
 test('recovery spends its code once and signs out every role and challenge, keeping the historical signer',async()=>{
@@ -396,4 +399,41 @@ test('after a recovery restore, a legacy worker enrolls and withdraws and an enr
  // Balances never move between accounts: each worker sees only its own.
  assert.equal((await(await f.call('wallet/balance',legacyBack)).json()).available,10)
  assert.equal((await(await f.call('wallet/balance',knownBack)).json()).available,10)
+})
+
+// Audit H1 evidence on the step D pattern: a funded launch wallet and a real melt
+// through the Worker route, the Forge transport and the repo's fake mint.
+test('end to end: the enrolled signer withdraws and the balance drops; another signer with the same cookie moves nothing',async t=>{
+ const mint=new Fake(),{d}=await dbFixture(mint),f=await recoveryFixture(d)
+ f.env.WALLET_KEY='f3'.repeat(32)
+ const owner=f.key(),other=f.key(),cookie=await f.session(),id=f.workerOf();f.earn(id,1)
+ // Only the Forge transport calls fetch here; it reaches the melt stub, nothing else.
+ const stub=meltMint(mint,10),calls=[],realFetch=globalThis.fetch;t.after(()=>{globalThis.fetch=realFetch})
+ // Over HTTP the melt answer carries the quote's fields, as a real mint's does.
+ let quote
+ const routes={'GET /v1/keysets':()=>stub.getKeySets(),'POST /v1/melt/quote/bolt11':async b=>(quote=await stub.createMeltQuoteBolt11(b)),
+  'POST /v1/melt/bolt11':async b=>({...quote,...await stub.meltBolt11(b)}),'POST /v1/restore':b=>stub.restore(b)}
+ globalThis.fetch=async(url,init={})=>{const u=new URL(url),k=(init.method||'GET')+' '+u.pathname;calls.push(k);return routes[k]?Response.json(await routes[k](init.body?JSON.parse(init.body):undefined)):Response.json({detail:'unexpected '+k},{status:500})}
+ const pay=salt=>f.call('wallet/pay',cookie,{invoice:invoice(10,Date.now(),salt)})
+ const ledger=()=>({available:available(f,id),payouts:d.prepare('SELECT count(*) n FROM wallet_payouts').get().n,unspent:d.prepare("SELECT count(*) n FROM wallet_proofs WHERE state='unspent'").get().n})
+ assert.equal(await f.login(cookie,owner),200)
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ // A different signer with the same cookie: refused before any mint call, nothing recorded or spent.
+ assert.equal(await f.login(cookie,other),200)
+ const before=ledger();assert.equal(before.available,10)
+ const refused=await pay(77)
+ assert.equal(refused.status,403)
+ assert.deepEqual(ledger(),before);assert.deepEqual(calls,[])
+ // The enrolled signer signs again and the withdrawal completes against the mint.
+ assert.equal(await f.login(cookie,owner),200)
+ const done=await pay(78)
+ assert.equal(done.status,200)
+ assert.deepEqual(await done.json(),{state:'paid',amount:10,fee:1})
+ assert.ok(calls.includes('POST /v1/melt/bolt11'))
+ assert.equal(available(f,id),before.available-10)
+ assert.equal(d.prepare("SELECT count(*) n FROM wallet_payouts WHERE worker=? AND state='paid' AND amount=10").get(id).n,1)
+ // Nothing left: a second payment is refused on the balance, and the other signer still moves nothing.
+ assert.equal(await f.login(cookie,other),200)
+ assert.equal((await pay(79)).status,403)
+ assert.equal(available(f,id),0)
 })

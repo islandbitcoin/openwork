@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {bech32} from '@scure/base'
-import {createNewMintKeys,serializeMintKeys,createBlindSignature,createDLEQProof,pointFromHex,getPubKeyFromPrivKey} from '@cashu/cashu-ts'
+import {createNewMintKeys,serializeMintKeys,createBlindSignature,createDLEQProof,pointFromHex,getPubKeyFromPrivKey,hashToCurve} from '@cashu/cashu-ts'
 import {yOf} from '../../src/funding.js'
 const hex=b=>Buffer.from(b).toString('hex')
 const int5=(n,len)=>Array.from({length:len},(_,i)=>Math.floor(n/32**(len-1-i))%32)
@@ -24,4 +24,28 @@ export class Fake{
   return proofs
  }
  async checkProofsStates(ps){return ps.map(p=>({Y:yOf(p),state:this.spent?'SPENT':'UNSPENT'}))}
+}
+
+// A melt stub that verifies each spent note against the fake mint's keys and
+// returns signed change, as the campaign payout test does.
+export function meltMint(w,amount){
+ const spent=new Set()
+ return {
+  restore:async()=>({outputs:[],signatures:[]}),
+  getKeySets:async()=>({keysets:[{...w.k.toMintKeyset(),active:true}]}),
+  createMeltQuoteBolt11:async({request})=>({quote:'payout-1',request,amount,unit:'sat',fee_reserve:1,state:'UNPAID',expiry:Math.floor(w.now/1000)+3600}),
+  meltBolt11:async({inputs,outputs})=>{
+   for(const p of inputs){
+    const y=hashToCurve(new TextEncoder().encode(p.secret)),k=BigInt('0x'+Buffer.from(w.ks.privKeys[p.amount.toString()]).toString('hex'))
+    assert.equal(y.multiply(k).toHex(true),p.C);assert.ok(!spent.has(p.secret));spent.add(p.secret)
+   }
+   let left=inputs.reduce((s,p)=>s+Number(p.amount.toString()),0)-amount-1;assert.ok(left>=0)
+   const change=[]
+   for(let v=1;left;v*=2,left=Math.floor(left/2))if(left%2){
+    const o=outputs[change.length],B=pointFromHex(o.B_),priv=w.ks.privKeys[v],sig=createBlindSignature(B,priv,w.k.id),dleq=createDLEQProof(B,priv)
+    change.push({id:w.k.id,amount:v,C_:sig.C_.toHex(true),dleq:{s:Buffer.from(dleq.s).toString('hex'),e:Buffer.from(dleq.e).toString('hex')}})
+   }
+   return {state:'PAID',quote:'payout-1',change}
+  }
+ }
 }

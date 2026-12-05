@@ -5,13 +5,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {DatabaseSync} from 'node:sqlite'
-import {hashToCurve,createBlindSignature,createDLEQProof,pointFromHex} from '@cashu/cashu-ts'
 import {market} from '../src/market.js'
 import {marketWork} from '../src/market-work.js'
 import {forge,MAX_EXCESS} from '../src/forge.js'
 import {payoutsReady,isReady,MIN_FEE_POOL_AT_CHECKOUT,PAYOUTS_UNAVAILABLE} from '../src/payout-access.js'
 import {dbFixture} from './helpers/campaign-ledger.mjs'
-import {Fake,invoice} from './helpers/cashu.mjs'
+import {Fake,invoice,meltMint} from './helpers/cashu.mjs'
 
 const origin='https://openwork.invalid',reward=2100
 const fails=(status,message)=>{throw Object.assign(Error(message),{status})}
@@ -26,30 +25,6 @@ async function unfundedFixture(w){
  d.prepare("INSERT INTO wallet_keysets VALUES(?,'sat',0,?,1)").run(w.k.id,JSON.stringify(w.k.keys))
  d.exec("INSERT INTO workers(id,token_hash,created) VALUES('a','a',1),('b','b',1)")
  return {d,db}
-}
-
-// A melt stub that verifies each spent note against the fake mint's keys and
-// returns signed change, as the campaign payout test does.
-function meltMint(w,amount){
- const spent=new Set()
- return {
-  restore:async()=>({outputs:[],signatures:[]}),
-  getKeySets:async()=>({keysets:[{...w.k.toMintKeyset(),active:true}]}),
-  createMeltQuoteBolt11:async({request})=>({quote:'payout-1',request,amount,unit:'sat',fee_reserve:1,state:'UNPAID',expiry:Math.floor(w.now/1000)+3600}),
-  meltBolt11:async({inputs,outputs})=>{
-   for(const p of inputs){
-    const y=hashToCurve(new TextEncoder().encode(p.secret)),k=BigInt('0x'+Buffer.from(w.ks.privKeys[p.amount.toString()]).toString('hex'))
-    assert.equal(y.multiply(k).toHex(true),p.C);assert.ok(!spent.has(p.secret));spent.add(p.secret)
-   }
-   let left=inputs.reduce((s,p)=>s+Number(p.amount.toString()),0)-amount-1;assert.ok(left>=0)
-   const change=[]
-   for(let v=1;left;v*=2,left=Math.floor(left/2))if(left%2){
-    const o=outputs[change.length],B=pointFromHex(o.B_),priv=w.ks.privKeys[v],sig=createBlindSignature(B,priv,w.k.id),dleq=createDLEQProof(B,priv)
-    change.push({id:w.k.id,amount:v,C_:sig.C_.toHex(true),dleq:{s:Buffer.from(dleq.s).toString('hex'),e:Buffer.from(dleq.e).toString('hex')}})
-   }
-   return {state:'PAID',quote:'payout-1',change}
-  }
- }
 }
 
 async function scenario(kind){
