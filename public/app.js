@@ -84,6 +84,7 @@ function browserBackup(panel) {
    if(!signer)throw Error('This device has no OpenWork account key.');
    const secret=await signer.backup();
    const {code}=await api('recovery/save',{});
+   recoverySaved();
    const data=new Blob([JSON.stringify({version:1,secret,code})],{type:'application/json'});
    const path=URL.createObjectURL(data);
    if(download.href.startsWith('blob:'))URL.revokeObjectURL(download.href);
@@ -127,6 +128,12 @@ async function guide(id){
  const k=box();k.append(node('h2','Streaks and skills'),node('p','🔥 Your streak counts the days in a row with approved work.'),node('p','You earn a skill after '+(me.skills[0]?.need??5)+' approved pieces of one kind of work. Your skills are listed in You.'));
  const go=node('div',undefined,'profile-links'),see=node('a','See the league','action'),work=node('a','Find work','action secondary');see.href='#league';work.href='/#home';go.append(see,work);V.append(go)
 }
+// A restore spends the recovery code. Remind the worker to save a new one until they do.
+let recoveryUsed=false;
+function recoveryPending(){if(recoveryUsed)return true;try{return sessionStorage.getItem('ow:recovery-used')==='1'}catch{return false}}
+function recoveryNoticed(){recoveryUsed=true;try{sessionStorage.setItem('ow:recovery-used','1')}catch{}}
+function recoverySaved(){recoveryUsed=false;try{sessionStorage.removeItem('ow:recovery-used')}catch{}document.getElementById('recovery-used')?.remove()}
+function recoveryUsedNotice(text){const p=node('p',text);p.id='recovery-used';p.setAttribute('role','status');return p}
 function recoveryForm(){
  const restore=node('details'),summary=node('summary','Recover my worker account'),field=node('input'),label=node('label','Recovery code');
  field.type='password';field.autocomplete='off';label.append(field);
@@ -134,6 +141,7 @@ function recoveryForm(){
   submit.disabled=true;
   try{
    await api('recovery/restore',{code:field.value.trim()});
+   recoveryNoticed();
    if(location.hash==='#you')await render('You');
    else location.hash='you';
   }catch(e){N.textContent=e.message}
@@ -172,6 +180,7 @@ async function render(t=tab){
   H.textContent=needsEarningsSetup?'Set up your account':'Sign in with Nostr';
   const c=box(),panel=node('div',undefined,'profile-signer'),message=node('p');message.setAttribute('role','status')
   if(needsEarningsSetup)c.append(node('p','Sign in to view and withdraw your earnings.'));
+  if(recoveryPending())c.append(recoveryUsedNotice('Account restored. Your recovery code is now used up. Sign in, then save a new recovery code or account backup.'));
   const existing=btn('Sign in with Nostr',()=>start({}));
   const local=btn('Continue on this device',()=>start({local:true}));
   const create=btn('Create account',()=>start({local:true,create:true}));
@@ -237,7 +246,7 @@ async function render(t=tab){
   how.href='#guide';
   c.append(seg,area,how);show('week')}
  // Earnings (and the withdraw form) must render even when the league query behind /api/me fails.
- if(t==='You'){const [me,w]=await Promise.all([api('me').catch(()=>null),s.earned?api('wallet/balance'):{available:0,payouts:[]}]);if(epoch!==id)return;let card;if(me)you(me,()=>{card=earnings(s,w,id)});else card=earnings(s,w,id);if(toEarnings)card.scrollIntoView({block:'start'});const c=box();c.append(node('h2','Account recovery'));c.append(btn('Save a recovery code',async()=>{try{await api('session',{});const r=await api('recovery/save',{});const code=node('code',r.code);code.style.overflowWrap='anywhere';c.append(node('p','Save this privately. It restores your earnings and replaces any previous code.'),code)}catch(e){N.textContent=e.message}},'secondary'));const backupBox=node('div');c.append(backupBox);void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved&&epoch===id)browserBackup(backupBox)}).catch(()=>{});c.append(recoveryForm())}
+ if(t==='You'){const [me,w]=await Promise.all([api('me').catch(()=>null),s.earned?api('wallet/balance'):{available:0,payouts:[]}]);if(epoch!==id)return;let card;if(me)you(me,()=>{card=earnings(s,w,id)});else card=earnings(s,w,id);if(toEarnings)card.scrollIntoView({block:'start'});const c=box();c.append(node('h2','Account recovery'));if(recoveryPending())c.append(recoveryUsedNotice('Your old recovery code and backup file no longer work. Save a new one now.'));c.append(btn('Save a recovery code',async()=>{try{await api('session',{});const r=await api('recovery/save',{});recoverySaved();const code=node('code',r.code);code.style.overflowWrap='anywhere';c.append(node('p','Save this privately. It restores your earnings and replaces any previous code.'),code)}catch(e){N.textContent=e.message}},'secondary'));const backupBox=node('div');c.append(backupBox);void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved&&epoch===id)browserBackup(backupBox)}).catch(()=>{});c.append(recoveryForm())}
  }catch(e){if(epoch===id){N.textContent=e.message;V.append(btn('Try again',()=>render(t)))}}
 }
 function route(){const t=location.hash.slice(1);render(t==='guide'?'Guide':t==='signin'?'Sign in with Nostr':t==='earnings'?'Earnings':t==='you'?'You':'League')}

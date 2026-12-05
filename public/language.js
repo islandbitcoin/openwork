@@ -189,6 +189,8 @@ Recover my worker account|Recuperar mi cuenta de trabajo
 Recovery code|Código de recuperación
 Restore|Recuperar
 Invalid recovery code.|Código de recuperación no válido.
+Account restored. Your recovery code is now used up. Sign in, then save a new recovery code or account backup.|Cuenta recuperada. Tu código de recuperación ya se usó. Inicia sesión y luego guarda un código de recuperación o una copia de seguridad nuevos.
+Your old recovery code and backup file no longer work. Save a new one now.|Tu código de recuperación y tu copia de seguridad anteriores ya no sirven. Guarda uno nuevo ahora.
 Try again|Volver a intentar
 Start a worker session first.|Primero inicia una sesión de trabajo.
 Choose a name of 3 to 20 letters, digits or _.|Elige un nombre de 3 a 20 letras, números o guiones bajos.
