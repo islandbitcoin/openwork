@@ -701,3 +701,50 @@ test('with the campaign switched off, the worker route still forwards only readi
  // Turned back on with intake open, the summary reports work as accepted again.
  assert.equal((await(await send('','other')).json()).acceptingWork,true)
 })
+test('scheduled cleanup runs while the campaign is paused and never auto-approves',async()=>{
+ const {env,raw,seed}=await galleryDb(),old=Date.now()-15*day
+ const stale=seed({state:'review',uploaded:old,checked:old}),expired=seed({uploaded:old,checked:old}),waiting=seed({state:'pass'})
+ const off={...env,CAMPAIGN_ENABLED:'0',CARACAS_AUTO_APPROVE:'1',LIVE_PAYMENTS:'on'},jobs=[]
+ await worker.scheduled({scheduledTime:Date.UTC(2026,0,1,0,7)},off,{waitUntil:p=>jobs.push(p)})
+ await Promise.allSettled(jobs)
+ const row=id=>raw.prepare('SELECT state,jpeg FROM caracas_captures WHERE id=?').get(id)
+ assert.equal(row(stale).state,'rejected');assert.equal(row(stale).jpeg,null)
+ assert.equal(row(expired).jpeg,null)
+ assert.equal(row(waiting).state,'pass');assert.ok(row(waiting).jpeg)
+})
+test('retention cutoffs purge photos at 30 days and keep approved GPS only while the open campaign needs it for spacing',async()=>{
+ const {send,fund,key,raw,env}=setup();await send('owner','leo',{key});fund();await send('claim','worker',{});await send('claim','other',{})
+ const {CAMPAIGN_CAPTURE_RETENTION_MS}=await import('../src/caracas.js');assert.equal(CAMPAIGN_CAPTURE_RETENTION_MS,30*day)
+ const now=Date.now(),png=Buffer.from(frame(0),'base64')
+ const insert=raw.prepare("INSERT INTO caracas_captures(id,worker,state,lat,lng,accuracy,taken,uploaded,checked,jpeg,digest,ai_consent,gallery_ok) VALUES(?,?,?,?,?,?,1,?,?,?,?,1,?)")
+ const add=(who,state,uploaded,checked,lat,share=1)=>{const id=crypto.randomUUID();insert.run(id,who,state,lat,-66.89,5,uploaded,checked,state==='rejected'?null:png,id,share);return id}
+ // Synthetic media only: one shared test frame and invented coordinates.
+ const oldSpot=add('worker','approved',now-31*day,now-31*day,10.49)
+ const recheck=add('worker','approved',now-31*day,now-5*day,10.495)
+ const recent=add('worker','approved',now-10*day,now-10*day,10.5)
+ const rejected=add('worker','rejected',now-31*day,now-31*day,10.51)
+ const freshReject=add('worker','rejected',now-2*day,now-2*day,10.52)
+ // A thumbnail left behind for a photo whose consent is already withdrawn.
+ const hidden=add('other','approved',now-day,now-day,10.53,0)
+ raw.prepare('INSERT INTO poster_gallery(capture,public_id,thumb) VALUES(?,?,?)').run(hidden,crypto.randomUUID(),png)
+ const shown=add('other','approved',now-day,now-day,10.54)
+ raw.prepare('INSERT INTO poster_gallery(capture,public_id,thumb) VALUES(?,?,?)').run(shown,crypto.randomUUID(),png)
+ await cleanCaracas(env)
+ const row=id=>({...raw.prepare('SELECT jpeg IS NOT NULL AS photo,lat IS NOT NULL AS gps FROM caracas_captures WHERE id=?').get(id)})
+ assert.deepEqual(row(oldSpot),{photo:0,gps:1})
+ assert.deepEqual(row(recheck),{photo:0,gps:1})
+ assert.deepEqual(row(recent),{photo:1,gps:1})
+ assert.deepEqual(row(rejected),{photo:0,gps:0})
+ assert.deepEqual(row(freshReject),{photo:0,gps:1})
+ const gallery=id=>raw.prepare('SELECT count(*) n FROM poster_gallery WHERE capture=?').get(id).n
+ assert.equal(gallery(hidden),0);assert.equal(gallery(shown),1)
+ // The open campaign still measures a new photo against the 31-day-old approved spot.
+ const near=await send('placement','other',{aiConsent:true,jpeg:frame(7),takenAt:Date.now(),lat:10.4901,lng:-66.89,accuracy:5})
+ assert.equal(near.status,422);assert.match((await near.json()).error,/50/)
+ // Once the approved count reaches the goal the campaign is closed and approved GPS goes.
+ const approved=raw.prepare("SELECT count(*) n FROM caracas_captures WHERE state='approved'").get().n
+ raw.prepare('UPDATE caracas_job SET poster_goal=? WHERE id=1').run(approved)
+ await cleanCaracas(env)
+ for(const id of [oldSpot,recheck,recent,shown])assert.equal(row(id).gps,0)
+ assert.equal(row(recent).photo,1)
+})

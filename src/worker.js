@@ -63,9 +63,11 @@ export default {async scheduled(event,env,ctx){
  ctx.waitUntil(pruneImpressionUploads(env).catch(()=>console.warn('Testimonial storage cleanup deferred.')))
  if(new Date(event.scheduledTime).getUTCMinutes()===0)ctx.waitUntil(pruneImpressionEvents(env.DB).catch(()=>{}))
  ctx.waitUntil(syncMarketplace(env))
+ // Privacy cleanup runs during a pause too.
+ ctx.waitUntil(cleanCaracas(env).catch(()=>console.warn('Poster retention cleanup deferred.')))
  if(env.CAMPAIGN_ENABLED==='1'){
   ctx.waitUntil(syncPosterGallery(env).catch(()=>console.warn('Poster gallery maintenance deferred.')))
-  ctx.waitUntil(Promise.all([testerFunding(env),syncImpressions(env),cleanCaracas(env),campaignCheckout(env,{create:false}),roomFunding(env,false),finalPosterFunding(env),expandTo250(env)]).catch(()=>console.warn('Campaign maintenance deferred.')))
+  ctx.waitUntil(Promise.all([testerFunding(env),syncImpressions(env),campaignCheckout(env,{create:false}),roomFunding(env,false),finalPosterFunding(env),expandTo250(env)]).catch(()=>console.warn('Campaign maintenance deferred.')))
  }
 },async fetch(req,env,ctx){
  const url=new URL(req.url),p=url.pathname,db=env.DB,method=req.method;
