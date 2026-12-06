@@ -7,6 +7,7 @@ const readInvite=p=>p==='/join/caracas'||p==='/join/caracas/'||p==='/join/venezu
 export default {async fetch(request,env) {
  const u=new URL(request.url)
  if(u.hostname!==host)return res('Not found',404,'text/plain')
+ if((u.pathname==='/report'||u.pathname==='/report/')&&['GET','HEAD'].includes(request.method))return res('',302,'text/plain',{location:'https://openwork-report.pages.dev/'})
  if((u.pathname==='/landing'||u.pathname==='/landing/')&&['GET','HEAD'].includes(request.method))u.pathname='/about/'
  if(['/single-player','/single-player/'].includes(u.pathname))return res('',302,'text/plain',{location:'/league'})
  if(u.pathname==='/api/submit'&&request.method==='POST')return res(JSON.stringify({error:'Single-player is paused.'}),410,'application/json')

@@ -43,6 +43,17 @@ test('the public storefront landing URL serves the existing page with the market
  assert.equal((await hit('/landing',{method:'POST'})).status,503)
 })
 
+test('the public report link redirects reads from the branded host',async()=>{
+ const report='https://openwork-report.pages.dev/'
+ for(const path of ['/report','/report/'])for(const method of ['GET','HEAD']){
+  const response=await hit(path,{method})
+  assert.equal(response.status,302)
+  assert.equal(response.headers.get('location'),report)
+ }
+ assert.equal((await hit('/report',{method:'POST'})).status,503)
+ assert.equal((await front.fetch(new Request('https://example.com/report'),{})).status,404)
+})
+
 test('only a read of the exact campaign map reaches its account check while paid work is paused',async()=>{
  assert.equal((await hit('/api/caracas/completed-map')).status,200)
  assert.equal((await hit('/api/caracas/completed-map',{method:'POST'})).status,503)
