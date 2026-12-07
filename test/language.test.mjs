@@ -78,7 +78,7 @@ const keyChangePairs=[
  ['OpenWork stopped this change on','OpenWork detuvo este cambio el'],
  ['You can ask again from','Puedes pedirlo de nuevo desde el'],
  ['Link a different Nostr account','Vincular otra cuenta de Nostr'],
- ['Sign with the new account. It replaces this one for withdrawals right away.','Firma con la cuenta nueva. Reemplazará a esta para los retiros de inmediato.'],
+ ['Sign with the account linked now and with the new one. The new one replaces it for withdrawals right away.','Firma con la cuenta vinculada ahora y con la nueva. La nueva la reemplazará para los retiros de inmediato.'],
  ['Done. Withdrawals now use the new account.','Listo. Los retiros ahora usan la cuenta nueva.'],
  ['Next, sign with the account linked to your earnings to confirm.','Luego, firma con la cuenta vinculada a tus ganancias para confirmarlo.'],
  ['To stop it, sign with this account:','Para detenerlo, firma con esta cuenta:'],

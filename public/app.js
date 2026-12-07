@@ -154,7 +154,7 @@ function linkDifferentChoices(id){
  // A late answer from a dropped attempt is ignored and posts nothing.
  const cancel=btn('Cancel',()=>{attempt++;const d=drop;pick=drop=null;confirm.hidden=true;cancel.hidden=true;panel.replaceChildren();oldPanel.replaceChildren();status.textContent='';for(const b of choices.children)b.disabled=false;d?.(Object.assign(Error('Cancelled.'),{cancelled:true}))},'secondary');cancel.hidden=true;
  const oldSigner=()=>new Promise((resolve,reject)=>{pick=resolve;drop=reject;confirm.hidden=false;void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{oldLocal.hidden=!saved}).catch(()=>{oldLocal.hidden=true})});
- const run=(label,options)=>btn(label,async()=>{
+ const run=(label,options,cls)=>btn(label,async()=>{
   const mine=++attempt,live=()=>{if(mine!==attempt)throw Object.assign(Error('Cancelled.'),{cancelled:true})};
   for(const b of choices.children)b.disabled=true;status.textContent='';cancel.hidden=false;
   try{
@@ -174,8 +174,8 @@ function linkDifferentChoices(id){
    if(e.status===429&&e.data?.askAgain)status.append('A change was stopped recently. ','You can ask again from ',localDay(e.data.askAgain),'.');
    else status.textContent=e.status?e.message:'Invalid or expired signature.';
   }finally{if(mine===attempt)for(const b of choices.children)b.disabled=false}
- });
- const local=run('Create a new account on this device',{local:true,create:true}),remote=run('Use a Nostr signer',{});
+ },cls);
+ const local=run('Create a new account on this device',{local:true,create:true},'secondary'),remote=run('Use a Nostr signer',{},'secondary');
  // This device holds at most one key, and while Earnings are verified it is usually the linked one,
  // so with a key here only a Nostr signer can be the new account.
  void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved)local.hidden=true}).catch(()=>{});
@@ -201,7 +201,7 @@ function earnings(s,w,id,change){const c=box();c.id='earnings';c.append(node('sp
 }if(w.available>0&&w.withdrawalVerified){const part=w.withdrawable||w.available;if(part<w.available)c.append(node('p','Withdraw up to '+part+' sats at a time. The rest stays available.'));closeCamera=withdrawForm(c,part,async(invoice,amount)=>{try{await api('wallet/pay',{invoice,amount})}catch(e){if(e.message==='Sign again with the Nostr account linked to your earnings.'&&epoch===id){await render('Earnings');N.textContent=e.message;return}throw e}if(epoch===id)await render('Earnings')},w.amountlessSupported===true)}if(w.withdrawalVerified){
  // The enrolled key just signed in, so a change signed by the new key applies at once.
  const more=node('details'),summary=node('summary','Link a different Nostr account');
- more.append(summary,node('p','Sign with the new account. It replaces this one for withdrawals right away.'),linkDifferentChoices(id));c.append(more);
+ more.append(summary,node('p','Sign with the account linked now and with the new one. The new one replaces it for withdrawals right away.'),linkDifferentChoices(id));c.append(more);
 }if((w.payouts||[]).some(p=>p.state!=='paid'&&p.state!=='failed'))c.append(btn('Check payment status',async()=>{try{await api('wallet/reconcile',{});await render('Earnings')}catch(e){N.textContent=e.message}},'secondary'));if(s.history.length)c.append(node('h3','Recent work'));const more=node('details');more.append(node('summary','Earlier work ('+Math.max(0,s.history.length-3)+')'));for(const [i,x] of s.history.entries()){const why={outside:'Outside the task area',boundary:'Location overlaps the edge of the task area',poor_fix:'Location was too imprecise',capture_time:'Capture time could not be verified',photo_uncertain:'Photo needs a second look',repeat:'Possible repeat photo',location_only:'Location verified',venue_and_photo:'Venue and photo verified'}[x.reviewReason];const row=node('p');row.append(node('span',({'campaign:caracas-50-v1':'Poster campaign','tester:venue-ten':'Venue test','demo:venue-one-v1':'Venue demonstration','room:posters-25':'Venue posters','leo:impressions':'First impressions video'})[x.mission]||(x.mission.startsWith('posted:')?'Posted task':x.mission)),' · ',node('span',x.state),' · '+x.amount+' sats');if(why)row.append(' · ',node('span',why));(i<3?c:more).append(row)}if(s.history.length>3)c.append(more);if(!s.history.length)c.append(node('small','Your work history will appear here.'));return c}
 // Only explicit local destinations may follow sign-in.
 function signInReturn(){
