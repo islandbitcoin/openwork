@@ -39,7 +39,11 @@ export async function recoveryFixture(given){
   db.prepare("UPDATE submissions SET state='accepted' WHERE id=?").run('earned-'+n)
  }
  const restore=async code=>{const r=await call('recovery/restore','',{code});return {status:r.status,cookie:r.headers.get('set-cookie')?.split(';')[0]}}
- const saveCode=async cookie=>(await(await call('recovery/save',cookie,{})).json()).code
+ // An enrolled worker's code needs `secret`, the enrolled key, to sign the save challenge.
+ const saveCode=async(cookie,secret)=>{
+  const data=secret?sign(await(await call('recovery/challenge',cookie,{})).json(),secret):{}
+  return (await(await call('recovery/save',cookie,data)).json()).code
+ }
  const row=(table,id)=>({...db.prepare('SELECT pubkey,nonce,deadline,until_ms FROM '+table+' WHERE worker=?').get(id)})
  // The job dashboard's campaign summary needs a funded campaign; only its sign-in gate matters here.
  const adminJobs=async(cookie,body)=>{env.CAMPAIGN_ENABLED='0';try{const r=await call('admin/jobs',cookie);return body?r.json():r.status}finally{env.CAMPAIGN_ENABLED='1'}}

@@ -1,15 +1,19 @@
 // Changing the withdrawal key (migration 0055). The database holds every rule;
 // this module repeats the checks so each refusal gets a clear message.
-//  change: the cookie holder signs with the new key. With a fresh personal
-//          sign-in of the enrolled key (the same check a withdrawal uses) the
-//          key changes now; otherwise the request waits 14 days by the DB clock.
+//  change: the cookie holder signs `event` with the new key over a one-time
+//          challenge. With a valid `old` event on the same challenge, signed by
+//          the enrolled key and naming the new key in a 'p' tag, the key changes
+//          now (the DB also still requires a fresh personal sign-in of the
+//          enrolled key). Without `old` the request waits 14 days by the DB
+//          clock, whatever sign-in grants the cookie holds: a grant belongs to the
+//          cookie, not to the person sending this request.
 //  keep:   the enrolled key signs a cookieless event and cancels any waiting
 //          request that names it, for every worker it is enrolled on.
 //  stop:   an admin stops one waiting request.
 // The server alone decides 'now' or 'wait'; the client never says which.
 import {bech32} from '@scure/base'
 import {verifyNostrEvent} from './reviewer.js'
-import {hasRecentPayoutSignIn,settleKeyChanges,PAYOUT_KEY_REQUIRED} from './payout-access.js'
+import {settleKeyChanges,PAYOUT_KEY_REQUIRED} from './payout-access.js'
 
 export const KEY_CHANGE_WAIT_MS = 14 * 86400000
 export const KEY_CHANGE_SHOWN_MS = 30 * 86400000
@@ -40,33 +44,54 @@ async function pausedUntil(db, worker) {
  return at ? at + KEY_CHANGE_WAIT_MS : null
 }
 
-export async function keyChangeChallenge({db, id, req, now, json}) {
+// The paths each challenge is made for: the event must name this URL and POST.
+const CHALLENGE_PATHS = {change: '/api/payout-key/change', save: '/api/recovery/save'}
+
+export async function keyChangeChallenge({db, id, req, now, json, action = 'change'}) {
  const nonce = crypto.randomUUID()
- await db.prepare('INSERT INTO payout_key_nonce(worker,nonce,deadline) VALUES(?,?,?) ON CONFLICT(worker) DO UPDATE SET nonce=excluded.nonce,deadline=excluded.deadline').bind(id, nonce, now + CHALLENGE_MS).run()
- const url = new URL('/api/payout-key/change', req.url).href
+ await db.prepare('INSERT INTO payout_key_nonce(worker,action,nonce,deadline) VALUES(?,?,?,?) ON CONFLICT(worker,action) DO UPDATE SET nonce=excluded.nonce,deadline=excluded.deadline').bind(id, action, nonce, now + CHALLENGE_MS).run()
+ const url = new URL(CHALLENGE_PATHS[action], req.url).href
  return json({kind: 27235, created_at: Math.floor(now / 1000), tags: [['u', url], ['method', 'POST'], ['challenge', nonce]], content: ''})
+}
+
+const liveChallenge = (db, id, action, now) =>
+ db.prepare('SELECT nonce,deadline FROM payout_key_nonce WHERE worker=? AND action=? AND deadline>?').bind(id, action, now).first()
+// One use: the challenge is spent by a conditional UPDATE before anything else is written.
+async function spendChallenge(db, id, action, nonce, now) {
+ const r = await db.prepare('UPDATE payout_key_nonce SET nonce=NULL,deadline=0 WHERE worker=? AND action=? AND nonce=? AND deadline>?').bind(id, action, nonce, now).run()
+ return r.meta.changes === 1
+}
+
+// A recovery code on an enrolled account: the enrolled key signs, now, the
+// challenge made for the save. A sign-in grant alone never counts.
+export async function proveEnrolledKey({db, id, key, req, now, fail, event, hash}) {
+ const row = await liveChallenge(db, id, 'save', now)
+ const url = new URL(CHALLENGE_PATHS.save, req.url).href
+ if (!row?.nonce || !await verifyNostrEvent({e: event, url, challenge: row.nonce, now, hash, key})) fail(403, PAYOUT_KEY_REQUIRED)
+ if (!await spendChallenge(db, id, 'save', row.nonce, now)) fail(403, PAYOUT_KEY_REQUIRED)
 }
 
 export async function changeKey({db, id, req, now, fail, body, json, hash}) {
  await settleKeyChanges(db, id)
  const current = await db.prepare('SELECT payout_pubkey FROM workers WHERE id=?').bind(id).first('payout_pubkey')
  if (!current) fail(409, KEY_CHANGE_ERRORS.unlinked)
- const {event: e} = await body(req, 4096)
- const row = await db.prepare('SELECT nonce,deadline FROM payout_key_nonce WHERE worker=?').bind(id).first()
- const url = new URL('/api/payout-key/change', req.url).href
- if (!row?.nonce || row.deadline <= now || !await verifyNostrEvent({e, url, challenge: row.nonce, now, hash})) fail(403, KEY_CHANGE_ERRORS.signature)
- // One use: the challenge is spent before anything else is written.
- const spent = await db.prepare('UPDATE payout_key_nonce SET nonce=NULL,deadline=0 WHERE worker=? AND nonce=? AND deadline>?').bind(id, row.nonce, now).run()
- if (spent.meta.changes !== 1) fail(403, KEY_CHANGE_ERRORS.signature)
+ const {event: e, old} = await body(req, 4096)
+ const row = await liveChallenge(db, id, 'change', now)
+ const url = new URL(CHALLENGE_PATHS.change, req.url).href
+ if (!row?.nonce || !await verifyNostrEvent({e, url, challenge: row.nonce, now, hash})) fail(403, KEY_CHANGE_ERRORS.signature)
+ // An `old` that is present must be valid: the enrolled key, this challenge, this
+ // route, and the new key named. Anything else is refused and records nothing.
+ const both = old !== undefined && old !== null
+ if (both && !await verifyNostrEvent({e: old, url, challenge: row.nonce, now, hash, key: current, extra: [['p', e.pubkey]]})) fail(403, KEY_CHANGE_ERRORS.signature)
+ if (!await spendChallenge(db, id, 'change', row.nonce, now)) fail(403, KEY_CHANGE_ERRORS.signature)
  if (e.pubkey === current) fail(409, KEY_CHANGE_ERRORS.same)
  if (await db.prepare("SELECT 1 FROM payout_key_changes WHERE worker=? AND state='waiting'").bind(id).first()) fail(409, KEY_CHANGE_ERRORS.waiting)
- const now_ = await hasRecentPayoutSignIn(db, id, now)
- if (!now_) {
+ if (!both) {
   const until = await pausedUntil(db, id)
   if (until) return json({error: KEY_CHANGE_ERRORS.paused.replace('{date}', day(until)), askAgain: until}, 429)
  }
  // The old key and every time come from the database, in the INSERT itself.
- const insert = now_
+ const insert = both
   ? "SELECT id,'now',payout_pubkey,?2,unixepoch()*1000,unixepoch()*1000,'done',unixepoch()*1000"
   : "SELECT id,'wait',payout_pubkey,?2,unixepoch()*1000,unixepoch()*1000+1209600000,'waiting',NULL"
  try {
@@ -74,13 +99,14 @@ export async function changeKey({db, id, req, now, fail, body, json, hash}) {
    ${insert} FROM workers WHERE id=?1 AND payout_pubkey IS NOT NULL`).bind(id, e.pubkey).run()
   if (r.meta.changes !== 1) fail(409, KEY_CHANGE_ERRORS.unlinked)
  } catch (err) {
+  // The DB backstop: a valid `old` still needs the enrolled key's fresh personal sign-in.
   if (isAbort(err, 'old key must sign')) fail(403, PAYOUT_KEY_REQUIRED)
   if (isAbort(err, 'key change already waiting') || /UNIQUE/i.test(String(err) + ' ' + String(err?.cause ?? ''))) fail(409, KEY_CHANGE_ERRORS.waiting)
   if (isAbort(err, 'key change paused')) {
    const until = await pausedUntil(db, id)
    return json({error: KEY_CHANGE_ERRORS.paused.replace('{date}', day(until ?? Date.now())), askAgain: until}, 429)
   }
-  if (/CHECK constraint/i.test(String(err) + ' ' + String(err?.cause ?? ''))) fail(409, KEY_CHANGE_ERRORS.same)
+  if (isAbort(err, 'key change to the same key')) fail(409, KEY_CHANGE_ERRORS.same)
   throw err
  }
  const last = await db.prepare('SELECT state,due_ms FROM payout_key_changes WHERE worker=? ORDER BY id DESC LIMIT 1').bind(id).first()
@@ -102,13 +128,14 @@ export async function keepKey({db, req, now, fail, body, json, hash}) {
 
 // What the worker's own browser shows: the latest request while it waits, or
 // for 30 days after it ended.
+// While it waits, `linkedKey` names the account that can stop it, short form.
 export async function keyChangeStatus(db, id) {
- const r = await db.prepare(`SELECT kind,state,new_pubkey,requested_ms,due_ms,ended_ms,ended_by FROM payout_key_changes
+ const r = await db.prepare(`SELECT kind,state,old_pubkey,new_pubkey,requested_ms,due_ms,ended_ms,ended_by FROM payout_key_changes
   WHERE worker=? AND id=(SELECT max(id) FROM payout_key_changes WHERE worker=?)
    AND (state='waiting' OR ended_ms>unixepoch()*1000-?)`).bind(id, id, KEY_CHANGE_SHOWN_MS).first()
  if (!r) return null
  return {state: r.state, kind: r.kind, requestedAt: r.requested_ms, due: r.due_ms, endedAt: r.ended_ms ?? null, endedBy: r.ended_by ?? null,
-  newKey: shortNpub(r.new_pubkey), askAgain: ['cancelled', 'stopped'].includes(r.state) ? r.ended_ms + KEY_CHANGE_WAIT_MS : null}
+  newKey: shortNpub(r.new_pubkey), linkedKey: r.state === 'waiting' ? shortNpub(r.old_pubkey) : null, askAgain: ['cancelled', 'stopped'].includes(r.state) ? r.ended_ms + KEY_CHANGE_WAIT_MS : null}
 }
 
 // A cookie that a recovery restore replaced: only the time, nothing about the account.

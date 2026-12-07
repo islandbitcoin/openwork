@@ -12,7 +12,7 @@
 -- No IF NOT EXISTS: a second apply fails on the first statement. No existing
 -- row is changed. The guard keep_enrolled_payout_key keeps its name and message.
 CREATE TABLE payout_key_changes(
- id INTEGER PRIMARY KEY AUTOINCREMENT,
+ id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id>0),
  worker TEXT NOT NULL REFERENCES workers(id),
  kind TEXT NOT NULL CHECK(kind IN('now','wait')),
  old_pubkey TEXT NOT NULL CHECK(length(old_pubkey)=64 AND old_pubkey NOT GLOB '*[^0-9a-f]*'),
@@ -33,18 +33,27 @@ CREATE UNIQUE INDEX one_waiting_payout_key_change ON payout_key_changes(worker) 
 CREATE INDEX payout_key_changes_by_worker ON payout_key_changes(worker,id);
 CREATE INDEX payout_key_changes_due ON payout_key_changes(due_ms) WHERE state='waiting';
 CREATE INDEX payout_key_changes_by_old_key ON payout_key_changes(old_pubkey) WHERE state='waiting';
--- One key-change challenge per worker, like nostr_login's nonce.
-CREATE TABLE payout_key_nonce(worker TEXT PRIMARY KEY REFERENCES workers(id),nonce TEXT,deadline INTEGER NOT NULL DEFAULT 0);
+-- One challenge per worker and action, like nostr_login's nonce: 'change' for a
+-- key change, 'save' for a recovery code on an enrolled account. A challenge
+-- made for one action never serves the other.
+CREATE TABLE payout_key_nonce(worker TEXT NOT NULL REFERENCES workers(id),action TEXT NOT NULL CHECK(action IN('change','save')),
+ nonce TEXT,deadline INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(worker,action));
 -- Cookies replaced by a recovery restore, so the old browser can be told.
 CREATE TABLE retired_sessions(token_hash TEXT PRIMARY KEY,worker TEXT NOT NULL REFERENCES workers(id),at INTEGER NOT NULL);
 
--- A request names the enrolled key as its old key, one waits at a time, a 'wait'
--- is paused for 14 days after a cancel or stop, and a 'now' needs a fresh personal
--- sign-in of the enrolled key (nostr_login only; reviewer sign-ins never count).
+-- A request names the enrolled key as its old key and a different new key, one
+-- waits at a time, it is dated within a minute of the database clock, a given id
+-- is above every earlier id of the worker (the guard reads the latest row by id;
+-- NEW.id is -1 when none is given), a 'wait' is paused for 14 days after a cancel
+-- or stop, and a 'now' needs a fresh personal sign-in of the enrolled key
+-- (nostr_login only; reviewer sign-ins never count).
 CREATE TRIGGER check_payout_key_change BEFORE INSERT ON payout_key_changes BEGIN
  SELECT RAISE(ABORT,'old key mismatch') WHERE (SELECT payout_pubkey FROM workers WHERE id=NEW.worker) IS NOT NEW.old_pubkey;
+ SELECT RAISE(ABORT,'key change to the same key') WHERE NEW.new_pubkey IS NEW.old_pubkey;
  SELECT RAISE(ABORT,'key change already waiting') WHERE EXISTS(SELECT 1 FROM payout_key_changes WHERE worker=NEW.worker AND state='waiting');
+ SELECT RAISE(ABORT,'key change out of order') WHERE NEW.id IS NOT -1 AND NEW.id<=(SELECT coalesce(max(id),0) FROM payout_key_changes WHERE worker=NEW.worker);
  SELECT RAISE(ABORT,'key change in the future') WHERE NEW.requested_ms>unixepoch()*1000+60000;
+ SELECT RAISE(ABORT,'key change in the past') WHERE NEW.kind='wait' AND NEW.requested_ms<unixepoch()*1000-60000;
  SELECT RAISE(ABORT,'key change must wait') WHERE NEW.kind='wait' AND NEW.state IS NOT 'waiting';
  SELECT RAISE(ABORT,'key change paused') WHERE NEW.kind='wait' AND EXISTS(SELECT 1 FROM payout_key_changes WHERE worker=NEW.worker AND state IN('cancelled','stopped') AND ended_ms>unixepoch()*1000-1209600000);
  SELECT RAISE(ABORT,'old key must sign') WHERE NEW.kind='now' AND NOT EXISTS(SELECT 1 FROM nostr_login WHERE worker=NEW.worker AND pubkey=NEW.old_pubkey AND until_ms>unixepoch()*1000+28500000);

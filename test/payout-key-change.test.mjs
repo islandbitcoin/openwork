@@ -33,7 +33,12 @@ async function enrolled(f){
  assert.equal(payoutKey(f,id),f.hex(owner))
  return {owner,cookie,id}
 }
-// A waiting request written straight to the table, asked `ago` ms ago by the DB clock.
+// The database clock: unixepoch() in every trigger and route query reads this
+// override, so a test moves time instead of backdating rows. clock(ms) sets the
+// offset from the real time.
+const clockOf=f=>{let off=0;f.db.function('unixepoch',{varargs:true,deterministic:false},()=>Math.floor((Date.now()+off)/1000));return ms=>{off=ms}}
+// A waiting request written straight to the table, asked `ago` ms ago by the DB clock
+// (the DB refuses one more than a minute in the past or the future).
 const askRaw=(f,id,pubkey,ago=0)=>f.db.prepare(`INSERT INTO payout_key_changes(worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state)
  SELECT id,'wait',payout_pubkey,?,unixepoch()*1000-?,unixepoch()*1000-?+1209600000,'waiting' FROM workers WHERE id=?`).run(pubkey,ago,ago,id)
 const nowRaw=(f,id,pubkey)=>f.db.prepare(`INSERT INTO payout_key_changes(worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state,ended_ms)
@@ -52,7 +57,7 @@ test('migration 0055: one waiting request per worker, also for a direct INSERT',
 })
 
 test('migration 0055: a direct key write aborts while a change waits, after it is done and after a later one is stopped',async()=>{
- const f=await recoveryFixture(),{owner,id}=await enrolled(f),admin=await enrolled(f),next=f.key(),third=f.key(),check=frozen(f)
+ const f=await recoveryFixture(),clock=clockOf(f),{owner,id}=await enrolled(f),admin=await enrolled(f),next=f.key(),third=f.key(),check=frozen(f)
  const writes=key=>{
   for(const k of [f.hex(f.key()),f.hex(owner),f.hex(next),f.hex(third)].filter(k=>k!==key)){
    assert.throws(()=>f.db.prepare('UPDATE workers SET payout_pubkey=? WHERE id=?').run(k,id),/payout key already enrolled/)
@@ -65,7 +70,7 @@ test('migration 0055: a direct key write aborts while a change waits, after it i
  // A matured request: the direct write to its own new key still aborts; only completing it moves the key.
  f.db.exec('DROP INDEX one_waiting_payout_key_change');f.db.exec('DROP TRIGGER check_payout_key_change')
  f.db.prepare("UPDATE payout_key_changes SET state='cancelled',ended_ms=unixepoch()*1000,ended_by='old_key' WHERE worker=?").run(id)
- askRaw(f,id,f.hex(next),WAIT+DAY)
+ askRaw(f,id,f.hex(next));clock(WAIT+DAY)
  assert.throws(()=>f.db.prepare('UPDATE workers SET payout_pubkey=? WHERE id=?').run(f.hex(next),id),/payout key already enrolled/)
  f.db.prepare("UPDATE payout_key_changes SET state='done',ended_ms=unixepoch()*1000 WHERE worker=? AND state='waiting'").run(id)
  assert.equal(payoutKey(f,id),f.hex(next));writes(f.hex(next))
@@ -77,9 +82,9 @@ test('migration 0055: a direct key write aborts while a change waits, after it i
 
 test('migration 0055: request rows complete only when due, are fixed once written, never deleted, and a now needs a fresh grant',async()=>{
  const f=await recoveryFixture(),{owner,id}=await enrolled(f),admin=await enrolled(f),next=f.hex(f.key())
- const other=await enrolled(f),third=await enrolled(f),fresh=await enrolled(f),check=frozen(f)
+ const other=await enrolled(f),third=await enrolled(f),fresh=await enrolled(f),clock=clockOf(f),check=frozen(f)
  ageGrant(f,id,6*60000)
- askRaw(f,id,next,WAIT-60000)
+ askRaw(f,id,next);clock(WAIT-60000)
  assert.throws(()=>f.db.prepare("UPDATE payout_key_changes SET state='done',ended_ms=unixepoch()*1000 WHERE worker=?").run(id),/key change not due/)
  assert.equal(payoutKey(f,id),f.hex(owner))
  for(const [col,v] of [['worker',admin.id],['kind',"'now'"],['old_pubkey',"'"+'1'.repeat(64)+"'"],['new_pubkey',"'"+'2'.repeat(64)+"'"],['requested_ms','requested_ms-1'],['due_ms','due_ms-1'],['id','id+100']])
@@ -90,9 +95,17 @@ test('migration 0055: request rows complete only when due, are fixed once writte
   assert.throws(()=>f.db.prepare('UPDATE payout_key_changes SET '+set+' WHERE worker=?').run(id),/key change record is fixed/,set)
  assert.throws(()=>f.db.prepare('DELETE FROM payout_key_changes WHERE worker=?').run(id),/key change records are kept/)
  // A matured request can no longer be cancelled or stopped: it completes.
- askRaw(f,other.id,next,WAIT+60000)
+ askRaw(f,other.id,next);clock(2*WAIT)
  assert.throws(()=>f.db.prepare("UPDATE payout_key_changes SET state='cancelled',ended_ms=unixepoch()*1000,ended_by='old_key' WHERE worker=?").run(other.id),/key change is due/)
  assert.throws(()=>f.db.prepare("UPDATE payout_key_changes SET state='stopped',ended_ms=unixepoch()*1000,ended_by='admin',stopped_by=? WHERE worker=?").run(admin.id,other.id),/key change is due/)
+ // A given id must be above every earlier id of the worker (the guard reads the latest by id),
+ // and an id below 1 is refused, so no row can sit under the one that set the key.
+ const ownId=latest(f,id).id
+ assert.throws(()=>f.db.prepare(`INSERT INTO payout_key_changes(id,worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state)
+  SELECT ?,id,'wait',payout_pubkey,?,unixepoch()*1000,unixepoch()*1000+1209600000,'waiting' FROM workers WHERE id=?`).run(ownId,next,id),/key change out of order/)
+ clock(0)
+ assert.throws(()=>f.db.prepare(`INSERT INTO payout_key_changes(id,worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state,ended_ms)
+  SELECT -1,id,'now',payout_pubkey,?,unixepoch()*1000,unixepoch()*1000,'done',unixepoch()*1000 FROM workers WHERE id=?`).run(next,fresh.id),/CHECK constraint/)
  // An immediate change: the enrolled key's personal grant six minutes old, signed out,
  // or only a reviewer sign-in with that key, is not enough.
  ageGrant(f,third.id,6*60000)
@@ -105,15 +118,17 @@ test('migration 0055: request rows complete only when due, are fixed once writte
  // A 'wait' row cannot be written as already done, and a 'now' row cannot wait,
  // even for a worker whose enrolled key signed in just now.
  assert.throws(()=>f.db.prepare(`INSERT INTO payout_key_changes(worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state,ended_ms)
-  SELECT id,'wait',payout_pubkey,?,unixepoch()*1000-1209600000,unixepoch()*1000,'done',unixepoch()*1000 FROM workers WHERE id=?`).run(next,fresh.id),/key change must wait/)
+  SELECT id,'wait',payout_pubkey,?,unixepoch()*1000,unixepoch()*1000+1209600000,'done',unixepoch()*1000 FROM workers WHERE id=?`).run(next,fresh.id),/key change must wait/)
  assert.throws(()=>f.db.prepare(`INSERT INTO payout_key_changes(worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state)
   SELECT id,'now',payout_pubkey,?,unixepoch()*1000,unixepoch()*1000,'waiting' FROM workers WHERE id=?`).run(next,fresh.id),/CHECK constraint/)
- assert.throws(()=>nowRaw(f,fresh.id,payoutKey(f,fresh.id)),/CHECK constraint/)
+ assert.throws(()=>nowRaw(f,fresh.id,payoutKey(f,fresh.id)),/key change to the same key/)
  assert.equal(changes(f,fresh.id).length,0)
- // A wait shorter than 14 days, a request from the future, and an old key that is not the enrolled one.
+ // A wait shorter than 14 days, a request from the future or the past, and an old key that is not the enrolled one.
  assert.throws(()=>f.db.prepare(`INSERT INTO payout_key_changes(worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state)
   SELECT id,'wait',payout_pubkey,?,unixepoch()*1000,unixepoch()*1000+1209599999,'waiting' FROM workers WHERE id=?`).run(next,third.id),/CHECK constraint/)
  assert.throws(()=>askRaw(f,third.id,next,-120000),/key change in the future/)
+ assert.throws(()=>askRaw(f,third.id,next,120000),/key change in the past/)
+ assert.throws(()=>askRaw(f,third.id,next,WAIT+DAY),/key change in the past/)
  assert.throws(()=>f.db.prepare(`INSERT INTO payout_key_changes(worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state)
   VALUES(?,'wait',?,?,unixepoch()*1000,unixepoch()*1000+1209600000,'waiting')`).run(third.id,'3'.repeat(64),next),/old key mismatch/)
  assert.equal(changes(f,third.id).length,0)
@@ -174,17 +189,33 @@ test('migration 0055 changes no existing row, keeps the guard name and fails on 
 
 // ---- Routes (src/payout-key.js through the real Worker handler) ----
 const origin='https://test.invalid'
-async function askChange(f,cookie,secret){
- const template=await(await f.call('payout-key/challenge',cookie,{})).json()
- const r=await f.call('payout-key/change',cookie,f.sign(template,secret))
+// `secret` (the new key) signs `event`. With `old`, that key also signs the same
+// challenge with ['p', <new key>] as its fourth tag, as the screen sends it.
+// `oldEvent(template,newHex)` builds a different old event instead.
+async function askChange(f,cookie,secret,{old,oldEvent,template}={}){
+ template=template||await(await f.call('payout-key/challenge',cookie,{})).json()
+ const data=f.sign(structuredClone(template),secret)
+ if(old)data.old=f.sign({...structuredClone(template),tags:[...template.tags,['p',f.hex(secret)]]},old).event
+ if(oldEvent)data.old=oldEvent(structuredClone(template),f.hex(secret))
+ const r=await f.call('payout-key/change',cookie,data)
  return {status:r.status,body:await r.json()}
+}
+// The scheduled handler; returns the key change warnings it logged.
+async function cron(f){
+ const waits=[],warns=[],warn=console.warn,{default:worker}=await import('../src/worker.js')
+ console.warn=(...a)=>warns.push(a.join(' '))
+ try{
+  await worker.scheduled({scheduledTime:Date.UTC(2026,0,1,0,2)},{...f.env,CAMPAIGN_ENABLED:'0'},{waitUntil:p=>waits.push(p)})
+  await Promise.allSettled(waits)
+ }finally{console.warn=warn}
+ return warns.filter(w=>/Key change/i.test(w))
 }
 const keepEvent=(f,secret,{tags=[['u',origin+'/api/payout-key/keep'],['method','POST']],at=Math.floor(Date.now()/1000)}={})=>f.sign({kind:27235,created_at:at,tags,content:''},secret)
 const keep=async(f,signed)=>{const r=await f.call('payout-key/keep','',signed);return {status:r.status,body:await r.json()}}
 
-test('both keys: the enrolled key signed in now and the new key signs, so the key changes at once',async()=>{
+test('both keys: the enrolled key signs old over the same challenge and the new key signs, so the key changes at once',async()=>{
  const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),next=f.key(),check=frozen(f)
- const r=await askChange(f,cookie,next)
+ const r=await askChange(f,cookie,next,{old:owner})
  assert.deepEqual([r.status,r.body],[200,{state:'done'}])
  assert.equal(payoutKey(f,id),f.hex(next))
  assert.deepEqual([latest(f,id).kind,latest(f,id).state],['now','done'])
@@ -196,12 +227,64 @@ test('both keys: the enrolled key signed in now and the new key signs, so the ke
  check()
 })
 
-test('both keys with an enrolled grant six minutes old: the change waits and the key stays',async()=>{
+test('both keys with an enrolled grant six minutes old: the database refuses the immediate change and records nothing',async()=>{
  const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),check=frozen(f)
  ageGrant(f,id,6*60000)
- const r=await askChange(f,cookie,f.key())
- assert.equal(r.status,202);assert.equal(r.body.state,'waiting')
+ const r=await askChange(f,cookie,f.key(),{old:owner})
+ assert.deepEqual(r,{status:403,body:{error:'Sign again with the Nostr account linked to your earnings.'}})
+ assert.equal(changes(f,id).length,0)
  assert.equal(payoutKey(f,id),f.hex(owner))
+ check()
+})
+
+test('two holders of one cookie: the owner signs in, and the other holder sending only its own key gets a wait, then a pause, never the key',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),intruder=f.key(),check=frozen(f)
+ // The owner just signed in, so the cookie holds a fresh grant of the enrolled key.
+ assert.equal(await verified(f,cookie),true)
+ const r=await askChange(f,cookie,intruder)
+ assert.equal(r.status,202);assert.equal(r.body.state,'waiting')
+ assert.deepEqual([latest(f,id).kind,latest(f,id).state],['wait','waiting'])
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ // The owner signs in again, which cancels it; the next ask on the same cookie is paused.
+ assert.equal(await f.login(cookie,owner),200)
+ assert.equal(latest(f,id).state,'cancelled')
+ assert.equal(await verified(f,cookie),true)
+ assert.equal((await askChange(f,cookie,intruder)).status,429)
+ assert.equal(changes(f,id).length,1)
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ check()
+})
+
+test('an old event that is present but invalid answers 403 and records nothing',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),b=await enrolled(f),intruder=f.key(),check=frozen(f)
+ assert.equal(await f.login(cookie,owner),200)
+ const signOld=(secret,tags,at)=>(t,newHex)=>f.sign({...t,created_at:at??t.created_at,tags:tags?tags(t,newHex):[...t.tags,['p',newHex]]},secret).event
+ const bad=[
+  // Signed by a key that is not the enrolled one (the new key itself, or a stranger).
+  signOld(intruder),signOld(f.key()),
+  // A 'p' tag naming another key, no 'p' tag, the 'p' tag out of place.
+  signOld(owner,t=>[...t.tags,['p',f.hex(f.key())]]),signOld(owner,t=>t.tags),signOld(owner,(t,n)=>[['p',n],...t.tags]),
+  // Bound to another route.
+  signOld(owner,(t,n)=>[['u',origin+'/api/payout-key/keep'],t.tags[1],t.tags[2],['p',n]]),
+  // Stale.
+  signOld(owner,undefined,Math.floor(Date.now()/1000)-121),
+  // Not an event at all.
+  ()=>({}),()=>'old',
+ ]
+ for(const oldEvent of bad){
+  const r=await askChange(f,cookie,intruder,{oldEvent})
+  assert.deepEqual(r,{status:403,body:{error:'Invalid or expired signature.'}})
+ }
+ // Over another worker's challenge: the old event and the new event name b's nonce.
+ const foreign=await(await f.call('payout-key/challenge',b.cookie,{})).json()
+ assert.equal((await askChange(f,cookie,intruder,{old:owner,template:foreign})).status,403)
+ // The new event on this worker's challenge, the old event on b's.
+ const other=await askChange(f,cookie,intruder,{oldEvent:(t,n)=>f.sign({...structuredClone(foreign),tags:[...foreign.tags,['p',n]]},owner).event})
+ assert.equal(other.status,403)
+ assert.equal(changes(f,id).length+changes(f,b.id).length,0)
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ // The same challenge with a valid old event still works afterwards.
+ assert.deepEqual(await askChange(f,cookie,intruder,{old:owner}),{status:200,body:{state:'done'}})
  check()
 })
 
@@ -223,18 +306,21 @@ test('cookie only: the new key asks, waits 14 days by the DB clock, and cannot w
  const change=(await f.status(cookie)).keyChange
  assert.equal(change.state,'waiting');assert.equal(change.kind,'wait');assert.equal(change.due,row.due_ms)
  assert.match(change.newKey,/^npub1.{7}….{6}$/);assert.equal(change.askAgain,null)
+ const {shortNpub}=await import('../src/payout-key.js')
+ assert.equal(change.linkedKey,shortNpub(f.hex(owner)))
  // The enrolled key signs in: the request is cancelled and that key withdraws.
  assert.equal(await f.login(cookie,owner),200)
  assert.deepEqual([latest(f,id).state,latest(f,id).ended_by],['cancelled','old_key'])
  assert.equal(await withdraw(f,cookie),400)
  const shown=(await f.status(cookie)).keyChange
+ assert.equal(shown.linkedKey,null)
  assert.equal(shown.state,'cancelled');assert.equal(shown.endedBy,'old_key');assert.equal(shown.askAgain,shown.endedAt+WAIT)
  check()
 })
 
 test('after a recovery restore the new key asks and the same wait rules hold; restore alone never withdraws',async()=>{
  const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),next=f.key(),stranger=f.key()
- const code=await f.saveCode(cookie),check=frozen(f)
+ const code=await f.saveCode(cookie,owner),check=frozen(f)
  const back=(await f.restore(code)).cookie
  // The Dec 6 rule: any other key signed in on the restored cookie is refused.
  assert.equal(await f.login(back,stranger),200)
@@ -252,24 +338,45 @@ test('after a recovery restore the new key asks and the same wait rules hold; re
 })
 
 test('a matured request completes on the status call, by the cron, or on any sign-in, never cancelled by the old key',async()=>{
- const f=await recoveryFixture(),a=await enrolled(f),b=await enrolled(f),c=await enrolled(f),na=f.key(),nb=f.key(),nc=f.key(),check=frozen(f)
- for(const [w,k] of [[a,na],[b,nb],[c,nc]]){await f.call('nostr/logout',w.cookie,{});askRaw(f,w.id,f.hex(k),15*DAY)}
+ const f=await recoveryFixture(),clock=clockOf(f),a=await enrolled(f),b=await enrolled(f),c=await enrolled(f),na=f.key(),nb=f.key(),nc=f.key(),check=frozen(f)
+ for(const [w,k] of [[a,na],[b,nb]]){await f.call('nostr/logout',w.cookie,{});askRaw(f,w.id,f.hex(k))}
+ clock(15*DAY)
  // a: the status call settles it.
  assert.equal((await f.status(a.cookie)).keyChange.state,'done')
  assert.equal(payoutKey(f,a.id),f.hex(na))
  assert.equal(await f.login(a.cookie,na),200);assert.equal(await withdraw(f,a.cookie),400)
  assert.equal(await f.login(a.cookie,a.owner),200);assert.equal(await withdraw(f,a.cookie),403)
  // b: the cron, with no visit.
- const waits=[],env={...f.env,CAMPAIGN_ENABLED:'0'}
- const {default:worker}=await import('../src/worker.js')
- await worker.scheduled({scheduledTime:Date.UTC(2026,0,1,0,2)},env,{waitUntil:p=>waits.push(p)})
- await Promise.allSettled(waits)
+ assert.deepEqual(await cron(f),[])
  assert.equal(latest(f,b.id).state,'done');assert.equal(payoutKey(f,b.id),f.hex(nb))
- // c: the old key signs in at maturity: the sign-in completes the change, it does not cancel it.
+ // c: asked after the cron ran; the old key signs in at maturity: the sign-in completes the change, it does not cancel it.
+ await f.call('nostr/logout',c.cookie,{});askRaw(f,c.id,f.hex(nc));clock(30*DAY)
+ assert.equal(latest(f,c.id).state,'waiting')
  assert.equal(await f.login(c.cookie,c.owner),200)
  assert.deepEqual([latest(f,c.id).state,latest(f,c.id).ended_by],['done',null])
  assert.equal(payoutKey(f,c.id),f.hex(nc))
  assert.equal(await withdraw(f,c.cookie),403)
+ check()
+})
+
+test('the cron settles other workers past a row the database refuses, and logs the error text',async()=>{
+ const f=await recoveryFixture(),clock=clockOf(f),a=await enrolled(f),d=await enrolled(f),x=f.key(),check=frozen(f)
+ // d's key moved by a done request with a high id; a's request comes after it.
+ f.db.prepare(`INSERT INTO payout_key_changes(id,worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state,ended_ms)
+  SELECT 100,id,'now',payout_pubkey,?,unixepoch()*1000,unixepoch()*1000,'done',unixepoch()*1000 FROM workers WHERE id=?`).run(f.hex(x),d.id)
+ assert.equal(payoutKey(f,d.id),f.hex(x))
+ await f.call('nostr/logout',a.cookie,{});askRaw(f,a.id,f.hex(f.key()))
+ // A waiting row under d's latest id can never apply; the trigger refuses it, so it is set aside here.
+ const stuck=()=>f.db.prepare(`INSERT INTO payout_key_changes(id,worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state)
+  SELECT 50,id,'wait',payout_pubkey,?,unixepoch()*1000,unixepoch()*1000+1209600000,'waiting' FROM workers WHERE id=?`).run(f.hex(f.key()),d.id)
+ assert.throws(stuck,/key change out of order/)
+ f.db.exec('DROP TRIGGER check_payout_key_change');stuck()
+ clock(15*DAY)
+ const warns=await cron(f)
+ assert.equal(latest(f,a.id).state,'done')
+ assert.equal(warns.length,1)
+ assert.match(warns[0],/^Key change settlement deferred\. Key change settlement failed for request 50: .*payout key already enrolled.* \(1 settled\)$/)
+ assert.equal(changes(f,d.id).find(r=>r.id===50).state,'waiting');assert.equal(payoutKey(f,d.id),f.hex(x))
  check()
 })
 
@@ -296,9 +403,23 @@ test('the enrolled key stops a waiting change without a cookie; bad, old or fore
  check()
 })
 
+test('a second sign-in challenge on the cookie spoils the owner\'s sign-in, and the cookieless keep still stops the change',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),check=frozen(f)
+ await f.call('nostr/logout',cookie,{})
+ assert.equal((await askChange(f,cookie,f.key())).status,202)
+ // Challenge A for the owner, then challenge B from the other holder of the cookie.
+ const a=await f.challenge(cookie);await f.challenge(cookie)
+ assert.equal((await f.call('nostr/login',cookie,f.sign(a,owner))).status,403)
+ assert.equal(latest(f,id).state,'waiting')
+ assert.deepEqual(await keep(f,keepEvent(f,owner)),{status:200,body:{stopped:1}})
+ assert.deepEqual([latest(f,id).state,latest(f,id).ended_by],['cancelled','old_key'])
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ check()
+})
+
 test('a keep event after the due time stops nothing; the change completes',async()=>{
- const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),next=f.key(),check=frozen(f)
- askRaw(f,id,f.hex(next),15*DAY)
+ const f=await recoveryFixture(),clock=clockOf(f),{owner,cookie,id}=await enrolled(f),next=f.key(),check=frozen(f)
+ askRaw(f,id,f.hex(next));clock(15*DAY)
  assert.deepEqual(await keep(f,keepEvent(f,owner)),{status:200,body:{stopped:0}})
  assert.equal(latest(f,id).state,'waiting')
  assert.equal(payoutKey(f,id),f.hex(owner))
@@ -357,18 +478,24 @@ test('a new ask waits out 14 days after a cancel or stop; an immediate change is
  f.db.prepare("UPDATE payout_key_changes SET state='stopped',ended_ms=unixepoch()*1000,ended_by='admin',stopped_by=? WHERE worker=? AND state='waiting'").run(id,admin.id)
  await f.call('nostr/logout',admin.cookie,{})
  assert.equal((await askChange(f,admin.cookie,f.key())).status,429)
- // An immediate change is not paused: the enrolled key could already withdraw everything.
+ // A fresh grant alone gives no immediate change, so the pause holds.
  const next=f.key()
  assert.equal(await f.login(cookie,owner),200)
- assert.deepEqual(await askChange(f,cookie,next),{status:200,body:{state:'done'}})
+ assert.equal((await askChange(f,cookie,next)).status,429)
+ // An immediate change, with the old key's signature, is not paused: that key could already withdraw everything.
+ assert.deepEqual(await askChange(f,cookie,next,{old:owner}),{status:200,body:{state:'done'}})
  assert.equal(payoutKey(f,id),f.hex(next))
  check()
 })
 
 test('a cancel 15 days old no longer pauses a new ask',async()=>{
- const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),check=frozen(f)
- askRaw(f,id,f.hex(f.key()),13*DAY)
- f.db.prepare("UPDATE payout_key_changes SET state='cancelled',ended_ms=unixepoch()*1000-15*86400000,ended_by='old_key' WHERE worker=?").run(id)
+ const f=await recoveryFixture(),clock=clockOf(f),{owner,cookie,id}=await enrolled(f),check=frozen(f)
+ askRaw(f,id,f.hex(f.key()))
+ f.db.prepare("UPDATE payout_key_changes SET state='cancelled',ended_ms=unixepoch()*1000,ended_by='old_key' WHERE worker=?").run(id)
+ clock(14*DAY-60000)
+ await f.call('nostr/logout',cookie,{})
+ assert.equal((await askChange(f,cookie,f.key())).status,429)
+ clock(15*DAY)
  await f.call('nostr/logout',cookie,{})
  assert.equal((await askChange(f,cookie,f.key())).status,202)
  assert.equal(payoutKey(f,id),f.hex(owner))
@@ -400,8 +527,9 @@ test('the key change challenge works once, for its own worker, before its deadli
  // Restore.
  t=await challenge(b.cookie)
  assert.equal(await f.login(b.cookie,b.owner),200)
- const back=(await f.restore(await f.saveCode(b.cookie))).cookie
- assert.deepEqual({...f.db.prepare('SELECT nonce,deadline FROM payout_key_nonce WHERE worker=?').get(b.id)},{nonce:null,deadline:0})
+ const back=(await f.restore(await f.saveCode(b.cookie,b.owner))).cookie
+ assert.deepEqual(f.db.prepare('SELECT action,nonce,deadline FROM payout_key_nonce WHERE worker=? ORDER BY action').all(b.id).map(r=>({...r})),
+  [{action:'change',nonce:null,deadline:0},{action:'save',nonce:null,deadline:0}])
  assert.equal(await send(back,t),403)
  assert.equal(changes(f,b.id).length,0)
  // Reused.
@@ -444,7 +572,7 @@ test('reviewer sign-ins with the enrolled key never give an immediate change and
 
 test('a cookie replaced by a recovery restore is told when, and nothing else',async()=>{
  const f=await recoveryFixture(),{owner,cookie}=await enrolled(f)
- const back=(await f.restore(await f.saveCode(cookie))).cookie
+ const back=(await f.restore(await f.saveCode(cookie,owner))).cookie
  const old=await f.status(cookie)
  assert.equal(typeof old.sessionReplaced.at,'number');assert.ok(Math.abs(old.sessionReplaced.at-Date.now())<5000)
  assert.deepEqual(Object.keys(old).sort(),['campaignMap','sessionReplaced','signedIn','taskMap','testimonialReview'])
@@ -456,45 +584,81 @@ test('a cookie replaced by a recovery restore is told when, and nothing else',as
  assert.equal((await f.status(back)).sessionReplaced,undefined)
 })
 
-test('while paid work is paused the front passes the four key change routes',async()=>{
+test('while paid work is paused the front passes the four key change routes and the recovery challenge',async()=>{
  const {default:front}=await import('../front/entry.js')
  const env={BRAIN:{fetch:r=>new Response('brain '+new URL(r.url).pathname)}}
- for(const path of ['/api/payout-key/challenge','/api/payout-key/change','/api/payout-key/keep','/api/admin/key-changes/stop']){
+ for(const path of ['/api/payout-key/challenge','/api/payout-key/change','/api/payout-key/keep','/api/admin/key-changes/stop','/api/recovery/challenge']){
   const r=await front.fetch(new Request('https://brain.openwork.works'+path,{method:'POST'}),env)
   assert.equal(r.status,200,path);assert.equal(await r.text(),'brain '+path)
  }
  assert.equal((await front.fetch(new Request('https://brain.openwork.works/api/payout-key/other',{method:'POST'}),env)).status,503)
 })
 
-test('a recovery code on an enrolled worker needs the enrolled key signed in the last five minutes',async()=>{
- const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),check=frozen(f)
- const save=async c=>{const r=await f.call('recovery/save',c,{});return {status:r.status,body:await r.json()}}
+test('a recovery code on an enrolled worker needs the enrolled key to sign the save challenge; a fresh sign-in is not enough',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),b=await enrolled(f),check=frozen(f)
+ const save=async(c,data={})=>{const r=await f.call('recovery/save',c,data);return {status:r.status,body:await r.json()}}
+ const saveChallenge=async c=>(await f.call('recovery/challenge',c,{})).json()
  const hashOf=()=>f.db.prepare('SELECT recovery_hash FROM workers WHERE id=?').get(id).recovery_hash
  const refused={status:403,body:{error:'Sign again with the Nostr account linked to your earnings.'}}
- await f.call('nostr/logout',cookie,{})
+ assert.equal((await f.call('recovery/challenge','',{})).status,401)
+ // The owner signed in just now: the cookie's grant alone, with no signature, is refused.
+ assert.equal(await verified(f,cookie),true)
  assert.deepEqual(await save(cookie),refused)
- assert.equal(await f.login(cookie,f.key()),200);assert.deepEqual(await save(cookie),refused)
- assert.equal(await f.login(cookie,owner),200);ageGrant(f,id,6*60000);assert.deepEqual(await save(cookie),refused)
+ // Signed by another key; over the key change challenge; over another worker's save challenge; stale; tags for another route.
+ assert.deepEqual(await save(cookie,f.sign(await saveChallenge(cookie),f.key())),refused)
+ const change=await(await f.call('payout-key/challenge',cookie,{})).json()
+ assert.deepEqual(await save(cookie,f.sign(change,owner)),refused)
+ const asSave=await saveChallenge(cookie);asSave.tags[2]=change.tags[2]
+ assert.deepEqual(await save(cookie,f.sign(asSave,owner)),refused)
+ assert.deepEqual(await save(cookie,f.sign(await saveChallenge(b.cookie),owner)),refused)
+ const stale=await saveChallenge(cookie);stale.created_at-=121
+ assert.deepEqual(await save(cookie,f.sign(stale,owner)),refused)
+ let t=await saveChallenge(cookie);f.db.prepare("UPDATE payout_key_nonce SET deadline=? WHERE worker=? AND action='save'").run(Date.now()-1,id)
+ assert.deepEqual(await save(cookie,f.sign(t,owner)),refused)
  assert.equal(hashOf(),null)
- assert.equal(await f.login(cookie,owner),200)
- const ok=await save(cookie);assert.equal(ok.status,200);assert.match(ok.body.code,/^[a-f0-9]{64}$/)
+ // The enrolled key signs the save challenge: a code, once. No sign-in grant is needed or changed.
+ await f.call('nostr/logout',cookie,{})
+ const signed=f.sign(await saveChallenge(cookie),owner)
+ const ok=await save(cookie,signed);assert.equal(ok.status,200);assert.match(ok.body.code,/^[a-f0-9]{64}$/)
  assert.notEqual(hashOf(),null)
+ assert.deepEqual(await save(cookie,signed),refused)
+ assert.equal((await f.status(cookie)).signedIn,false)
  // A worker with no enrolled key still gets a code from the cookie alone.
  const plain=await f.session();const r=await save(plain);assert.equal(r.status,200);assert.match(r.body.code,/^[a-f0-9]{64}$/)
  check()
 })
 
 test('the balance and pay checks complete a change that matured after the new key signed in',async()=>{
- const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),next=f.key(),check=frozen(f)
- // Due two seconds from now by the DB clock; the new key signs in while it still waits.
- askRaw(f,id,f.hex(next),WAIT-2000)
+ const f=await recoveryFixture(),clock=clockOf(f),{owner,cookie,id}=await enrolled(f),next=f.key(),check=frozen(f)
+ // The new key signs in while the request still waits; then the DB clock passes the due time.
+ askRaw(f,id,f.hex(next));clock(WAIT-60000)
  assert.equal(await f.login(cookie,next),200)
  assert.equal(latest(f,id).state,'waiting')
  assert.equal(payoutKey(f,id),f.hex(owner))
- await new Promise(r=>setTimeout(r,3100))
+ clock(WAIT+1000)
  // No status call, no sign-in, no cron: the pay check alone settles it.
  assert.equal(await withdraw(f,cookie),400)
  assert.equal(latest(f,id).state,'done');assert.equal(payoutKey(f,id),f.hex(next))
  assert.equal(await verified(f,cookie),true)
  check()
+})
+
+test('only the same-key refusal reads "already linked"; any other CHECK failure is not reported as one',async()=>{
+ const f=await recoveryFixture(),{cookie,id}=await enrolled(f),check=frozen(f)
+ await f.call('nostr/logout',cookie,{})
+ f.db.exec("CREATE TRIGGER test_other_check BEFORE INSERT ON payout_key_changes BEGIN SELECT RAISE(ABORT,'CHECK constraint failed: something else'); END")
+ const r=await askChange(f,cookie,f.key())
+ // An unexpected error: the Worker's general failure answer, not 409.
+ assert.equal(r.status,503);assert.notEqual(r.body.error,'This account is already linked to your earnings.')
+ assert.equal(changes(f,id).length,0)
+ check()
+})
+
+test('the balance says whether an enrolled key exists, so the screen offers "Lost access" only then',async()=>{
+ const f=await recoveryFixture(),{cookie}=await enrolled(f)
+ assert.equal((await(await f.call('wallet/balance',cookie)).json()).payoutKeyLinked,true)
+ // Signed in only as the task-map reviewer: no personal sign-in, so nothing enrolled.
+ const m=await f.session();f.earn(f.workerOf(),'m');assert.equal(await f.login(m,f.admin,'task-map/'),200)
+ const w=await(await f.call('wallet/balance',m)).json()
+ assert.equal(w.payoutKeyLinked,false);assert.equal(w.withdrawalVerified,false)
 })

@@ -10,7 +10,7 @@ import {syncPosterGallery} from './poster-gallery.js'
 import {activateWalletLimit,campaignCheckout,finalPosterFunding,expandTo250} from './campaign-pay.js'
 import {market,syncMarketplace} from './market.js'
 import {payoutsReady,requirePayouts,hasRecentPayoutSignIn,settleKeyChanges,PAYOUT_KEY_REQUIRED} from './payout-access.js'
-import {keyChangeChallenge,changeKey,keepKey,keyChangeStatus,sessionReplaced,stopKeyChange} from './payout-key.js'
+import {keyChangeChallenge,changeKey,keepKey,keyChangeStatus,sessionReplaced,stopKeyChange,proveEnrolledKey} from './payout-key.js'
 import {locationResult,placeReview} from './place-review.js'
 import {forge} from './forge.js'
 import {funding} from './funding.js'
@@ -66,7 +66,7 @@ export default {async scheduled(event,env,ctx){
  if(new Date(event.scheduledTime).getUTCMinutes()===0)ctx.waitUntil(pruneImpressionEvents(env.DB).catch(()=>{}))
  ctx.waitUntil(syncMarketplace(env))
  // A key change that has waited its 14 days completes even if nobody visits.
- ctx.waitUntil(settleKeyChanges(env.DB).catch(()=>console.warn('Key change settlement deferred.')))
+ ctx.waitUntil(settleKeyChanges(env.DB).catch(e=>console.warn('Key change settlement deferred.',String(e?.message??e))))
  // Privacy cleanup runs during a pause too.
  ctx.waitUntil(cleanCaracas(env).catch(()=>console.warn('Poster retention cleanup deferred.')))
  if(env.CAMPAIGN_ENABLED==='1'){
@@ -146,7 +146,10 @@ export default {async scheduled(event,env,ctx){
    // The balance also says whether a withdrawal is authorized right now (audit H1).
    const result=await forge(req,env,{id,body,json,fail})
    if(!result.ok)return result
-   return json({...await result.json(),withdrawalVerified:await hasRecentPayoutSignIn(db,id)})
+   // payoutKeyLinked: whether an enrolled key exists, so the screen offers "Lost access" only then.
+   const withdrawalVerified=await hasRecentPayoutSignIn(db,id)
+   const payoutKeyLinked=!!await db.prepare('SELECT 1 FROM workers WHERE id=? AND payout_pubkey IS NOT NULL').bind(id).first()
+   return json({...await result.json(),withdrawalVerified,payoutKeyLinked})
   }
   if(p==='/api/wallet/pay'){
    if(!['pilot','on'].includes(env.LIVE_PAYMENTS))fail(503,'Payouts are paused.');
@@ -156,13 +159,21 @@ export default {async scheduled(event,env,ctx){
   return await forge(req,env,{id,body,json,fail});
  }
  if(p==='/api/status'&&method==='GET')return json(await state(db,await user(req,db)));
+ if(p==='/api/recovery/challenge'&&method==='POST'){
+  const id=await user(req,db);if(!id)fail(401,'Start a session first.');
+  return await keyChangeChallenge({db,id,req,now:Date.now(),json,action:'save'})
+ }
  if(p==='/api/recovery/save'&&method==='POST'){
   const id=await user(req,db);if(!id)fail(401,'Start a session first.');
   // A code restores the account in another browser and signs this one out. On an
   // enrolled account a copied cookie could use that to hide a waiting key change
-  // from the owner's browser, so minting one needs the enrolled key signed in the
-  // last five minutes, as a withdrawal does. Unenrolled workers keep the cookie rule.
-  if(await db.prepare('SELECT 1 FROM workers WHERE id=? AND payout_pubkey IS NOT NULL').bind(id).first()&&!await hasRecentPayoutSignIn(db,id))fail(403,PAYOUT_KEY_REQUIRED);
+  // from the owner's browser, so minting one needs `event`: the enrolled key's
+  // signature, now, over a challenge made for this save (/api/recovery/challenge).
+  // A sign-in grant is not enough: it belongs to the cookie, which others may hold.
+  // Unenrolled workers keep the cookie rule.
+  await settleKeyChanges(db,id);
+  const enrolled=await db.prepare('SELECT payout_pubkey FROM workers WHERE id=?').bind(id).first('payout_pubkey');
+  if(enrolled)await proveEnrolledKey({db,id,key:enrolled,req,now:Date.now(),fail,event:(await body(req,4096))?.event,hash});
   const code=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');
   await db.prepare('UPDATE workers SET recovery_hash=? WHERE id=?').bind(await hash(code),id).run();
   return json({code})

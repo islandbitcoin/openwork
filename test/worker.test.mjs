@@ -128,7 +128,7 @@ test('recovery spends its code once and signs out every role and challenge, keep
  for(const id of [aid,bid,cid])f.db.prepare('INSERT INTO earnings_setup_cohort VALUES(?)').run(id)
  const counts={total:3,signedIn:2,needsSetup:1,withdrew:0}
  assert.deepEqual({...(await adminJobs(a,true)).earningsSetup},counts)
- const codes=[await saveCode(a),await saveCode(b),await saveCode(c)]
+ const codes=[await saveCode(a,f.admin),await saveCode(b,f.additional),await saveCode(c)]
  // Challenges outstanding at the moment of recovery.
  const personal=await f.challenge(a),world=await f.challenge(a,'task-map/'),campaign=await f.challenge(c,'caracas/reviewer-')
  // Two restores race on one code: exactly one wins.
@@ -186,13 +186,15 @@ test('a legacy worker with only a recovery code restores, signs in with any key,
  assert.equal((await status(legacy)).earningsSetup,undefined)
  assert.equal((await status(restored)).earningsSetup,true)
  assert.equal((await call('wallet/balance',restored)).status,401)
- assert.equal(await f.login(restored,f.key()),200)
+ const first=f.key()
+ assert.equal(await f.login(restored,first),200)
  assert.equal((await status(restored)).signedIn,true)
  assert.equal((await(await call('wallet/balance',restored)).json()).available,10)
  assert.equal((await call('wallet/pay',restored,{})).status,400) // Past every sign-in gate, at invoice validation.
  assert.equal((await call('wallet/pay',legacy,{})).status,401)
- // A new code can be saved for the next recovery.
- assert.match(await f.saveCode(restored),/^[a-f0-9]{64}$/)
+ // A new code can be saved for the next recovery: that sign-in enrolled `first`, which signs the save.
+ assert.equal(await f.saveCode(restored),undefined)
+ assert.match(await f.saveCode(restored,first),/^[a-f0-9]{64}$/)
 })
 
 // Audit H1: only the enrolled payout key, signed in the last five minutes, withdraws.
@@ -283,11 +285,11 @@ test('an enrolled payout key cannot be changed by any code path or by a direct U
  assert.equal(await f.login(cookie,f.admin,'task-map/'),200)
  assert.equal(await f.login(cookie,f.campaign,'caracas/reviewer-'),200)
  await f.call('nostr/logout',cookie,{})
- // A recovery code on an enrolled worker needs a fresh sign-in with the enrolled key first.
- assert.equal(await f.login(cookie,owner),200)
- const restored=(await f.restore(await f.saveCode(cookie))).cookie
+ // A recovery code on an enrolled worker needs the enrolled key's signature over the save challenge.
+ assert.equal(await f.saveCode(cookie),undefined)
+ const restored=(await f.restore(await f.saveCode(cookie,owner))).cookie
  assert.equal(await f.login(restored,owner),200)
- assert.match(await f.saveCode(restored),/^[a-f0-9]{64}$/)
+ assert.match(await f.saveCode(restored,owner),/^[a-f0-9]{64}$/)
  assert.equal(await f.login(restored,other),200)
  assert.equal(payoutKey(f,id),enrolled)
  // Direct writes.
@@ -339,7 +341,7 @@ test('after a recovery restore, a legacy worker enrolls and withdraws and an enr
  const before={legacy:available(f,lid),known:available(f,kid),total:total()}
  const check=()=>assert.deepEqual({legacy:available(f,lid),known:available(f,kid),total:total()},before)
  const legacyBack=(await f.restore(await f.saveCode(legacy))).cookie
- const knownBack=(await f.restore(await f.saveCode(known))).cookie
+ const knownBack=(await f.restore(await f.saveCode(known,enrolledKey))).cookie
  check()
  // Legacy worker: no key on record, so the first personal sign-in after recovery enrolls.
  assert.equal(payoutKey(f,lid),null)
