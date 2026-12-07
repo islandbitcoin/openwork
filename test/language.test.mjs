@@ -90,6 +90,19 @@ const keyChangePairs=[
  ['Stop a change','Detener un cambio'],
  ['Stopped. The account linked to your earnings stays the same.','Detenido. La cuenta vinculada a tus ganancias no cambia.'],
  ['No change was waiting for this account.','No había ningún cambio en espera para esta cuenta.'],
+ ['Withdrawal account changes','Cambios de cuenta para retiros'],
+ ['No changes waiting.','No hay cambios en espera.'],
+ ['Asked','Pedido el'],
+ ['Takes effect','Se aplica el'],
+ ['Recovery code used','Código de recuperación usado el'],
+ ['1 earlier request','1 solicitud anterior'],
+ ['Ended in the last 30 days','Terminados en los últimos 30 días'],
+ ['Changed right away','Cambiado de inmediato'],
+ ['Took effect','Se aplicó'],
+ ['Stopped by the linked account','Detenido por la cuenta vinculada'],
+ ['Stopped by OpenWork','Detenido por OpenWork'],
+ ['Stop','Detener'],
+ ['Stopped','Detenido'],
  ['Sign in with the admin Nostr account to stop a change.','Inicia sesión con la cuenta de Nostr de administración para detener un cambio.'],
  ['This change is no longer waiting.','Este cambio ya no está en espera.']
 ]
@@ -105,6 +118,8 @@ test('every payout key change string switches in both languages and is the one t
   assert.ok(screens.includes(en)||server.includes(en),'not used by any screen: '+en)
   assert.doesNotMatch(en+es,/crypto|—/i)
  }
+ assert.equal(translate('3 earlier requests','es'),'3 solicitudes anteriores')
+ assert.equal(translate('3 solicitudes anteriores','en'),'3 earlier requests')
  // Every server error but the dated one is shown as sent; the dated one is rebuilt from its parts.
  for(const message of server){
   if(message.includes('{date}')){assert.ok(message.startsWith('A change was stopped recently. You can ask again from '));continue}

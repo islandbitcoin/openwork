@@ -971,6 +971,20 @@ because a recovery code was used. If that was not you, sign with the Nostr accou
 Stop a change|Detener un cambio
 Stopped. The account linked to your earnings stays the same.|Detenido. La cuenta vinculada a tus ganancias no cambia.
 No change was waiting for this account.|No había ningún cambio en espera para esta cuenta.
+Withdrawal account changes|Cambios de cuenta para retiros
+No changes waiting.|No hay cambios en espera.
+Asked|Pedido el
+Takes effect|Se aplica el
+Recovery code used|Código de recuperación usado el
+1 earlier request|1 solicitud anterior
+{n} earlier requests|{n} solicitudes anteriores
+Ended in the last 30 days|Terminados en los últimos 30 días
+Changed right away|Cambiado de inmediato
+Took effect|Se aplicó
+Stopped by the linked account|Detenido por la cuenta vinculada
+Stopped by OpenWork|Detenido por OpenWork
+Stop|Detener
+Stopped|Detenido
 Sign in with the admin Nostr account to stop a change.|Inicia sesión con la cuenta de Nostr de administración para detener un cambio.
 This change is no longer waiting.|Este cambio ya no está en espera.
 Checking checkout…|Comprobando la disponibilidad del pago…

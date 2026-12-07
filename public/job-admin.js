@@ -1,4 +1,4 @@
-import {account,signIn} from './account.js';
+import {account,localDay,signIn} from './account.js';
 
 const states = {
  open:'Open', in_progress:'In progress', in_review:'Awaiting review',
@@ -85,6 +85,37 @@ function accountSetupProgress(data) {
   ['Made a withdrawal',data.withdrew]
  ])numbers.append(metric(label,format.format(value)));
  section.append(total,numbers,el('p','Withdrawals count once per worker and include partial withdrawals since tracking began.','rv-directory-count'));
+ return section;
+}
+// Payout key changes: worker id prefixes, dates, balance and recent recovery use. Never a key.
+function keyChangeRow(change,api){
+ const li=el('li',undefined,'rv-key-change'),when=el('p');
+ when.append('Asked ',localDay(change.requestedAt),' · ','Takes effect ',localDay(change.due),' · ',sats(change.sats));
+ li.append(el('code',change.worker),when);
+ if(change.recoveryUsedAt){const used=el('p',undefined,'rv-pending');used.append('Recovery code used ',localDay(change.recoveryUsedAt));li.append(used)}
+ if(change.earlier)li.append(el('p',change.earlier===1?'1 earlier request':format.format(change.earlier)+' earlier requests','hint'));
+ const error=el('p',undefined,'rv-notice');error.setAttribute('role','alert');
+ const stop=button('Stop',async()=>{
+  if(stop.disabled)return;stop.disabled=true;error.textContent='';
+  try{await api('admin/key-changes/stop',{id:change.id});stop.textContent='Stopped'}
+  catch(e){error.textContent=e.message||'Could not connect.';stop.disabled=false}
+ },'rv-quiet rv-delete');
+ li.append(stop,error);return li;
+}
+function endedLabel(change){
+ if(change.state==='done')return change.kind==='now'?'Changed right away':'Took effect';
+ return change.state==='cancelled'?'Stopped by the linked account':'Stopped by OpenWork';
+}
+function keyChangesPanel(data,api){
+ const section=el('section',undefined,'rv-lifecycle rv-key-changes'),heading=blockTitle('h2','Withdrawal account changes');
+ heading.id='jobs-key-changes-title';section.setAttribute('aria-labelledby',heading.id);section.append(heading);
+ if(!data.waiting.length)section.append(el('p','No changes waiting.'));
+ else{const rows=el('ol',undefined,'rv-key-change-list');for(const change of data.waiting)rows.append(keyChangeRow(change,api));section.append(rows)}
+ if(data.ended.length){
+  const rows=el('ol',undefined,'rv-key-change-list');
+  for(const change of data.ended){const li=el('li',undefined,'rv-key-change'),line=el('p');line.append(endedLabel(change),' · ',localDay(change.endedAt));li.append(el('code',change.worker),line);rows.append(li)}
+  section.append(el('h3','Ended in the last 30 days'),rows);
+ }
  return section;
 }
 
@@ -260,7 +291,7 @@ export async function showJobAdmin(root,id,{api,active}) {
    body.append(panel);
   }finally{loading=false;body.removeAttribute('aria-busy');}
  }
- function overview({summary,jobs,pageSize,testimonialTracking,earningsSetup}) {
+ function overview({summary,jobs,pageSize,testimonialTracking,earningsSetup,keyChanges}) {
   const grid=el('div',undefined,'rv-hero-grid'),hero=el('section',undefined,'rv-queue');
   const eyebrow=el('p','Review queue','rv-eyebrow');eyebrow.prepend(icon('queue'));
   const count=el('strong',format.format(summary.toReview),'rv-big-number');
@@ -270,7 +301,7 @@ export async function showJobAdmin(root,id,{api,active}) {
   if(summary.toReview>0){
    const action=withIcon(button('View review queue',()=>{filter='needs_review';page=1;void load('#job-admin-filter');},'rv-primary rv-queue-action'),'arrow',true);action.id='review-open-queue';hero.append(action);
   }
-  grid.append(hero,ledger(summary));body.append(grid,accountSetupProgress(earningsSetup));const health=attention(testimonialTracking);if(health)body.append(health);
+  grid.append(hero,ledger(summary));body.append(grid,accountSetupProgress(earningsSetup));if(keyChanges)body.append(keyChangesPanel(keyChanges,api));const health=attention(testimonialTracking);if(health)body.append(health);
   const totals=el('section',undefined,'rv-lifecycle');
   totals.append(blockTitle('h2','Job status'));
   const numbers=el('dl',undefined,'rv-summary');
