@@ -94,16 +94,20 @@ export function replacedNotice({at}){
 }
 // The signer choice shared by sign-in, the payout key change and its stop:
 // this device's key, a browser extension (NIP-07), or a remote signer by QR or Primal link.
-// use(sign) runs while the signer is connected; its result is returned and its errors thrown.
+// use(sign,publicKey) runs while the signer is connected; its result is returned and its errors thrown.
+// publicKey() resolves the signer's key as 64 hex characters.
+const hexKey=k=>{if(!/^[0-9a-f]{64}$/.test(k||''))throw Error('The signer did not share its public key.');return k}
+// A signer with no key call (this device's key) signs an unsent, empty event; that asks nothing of the person.
+const keyFromSigning=sign=>async()=>hexKey((await sign({kind:27235,created_at:Math.floor(Date.now()/1000),tags:[],content:''})).pubkey)
 export async function withSigner(panel,status,{local=false,create=false,remoteOnly=false}={},use){
   if(local){
    const {localSigner}=await import('./local-account.js')
    const signer=await localSigner({create})
    if(!signer)throw Error('No saved account on this device.')
-   return use(signer.sign)
+   return use(signer.sign,keyFromSigning(signer.sign))
   }
   status.textContent='Approve the request in your Nostr signer.'
-  if(!remoteOnly&&window.nostr?.signEvent)return use(e=>window.nostr.signEvent(e))
+  if(!remoteOnly&&window.nostr?.signEvent)return use(e=>window.nostr.signEvent(e),async()=>hexKey(await window.nostr.getPublicKey()))
   const {connect}=await import('./vendor/primal/primal.js'),{renderQR}=await import('./market-qr.js'),{uri,start}=connect()
   const link=document.createElement('a'),qr=document.createElement('canvas')
   link.className='action';link.href=uri.replace(/^nostrconnect:/,'primalconnect:');link.textContent='Open Primal'
@@ -127,6 +131,7 @@ export async function withSigner(panel,status,{local=false,create=false,remoteOn
   const remote=await waiting
   let timeout
   try{
-   return await use(e=>Promise.race([remote.signEvent(e),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Signature expired.')),115000)})]))
+   const sign=e=>Promise.race([remote.signEvent(e),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Signature expired.')),115000)})])
+   return await use(sign,typeof remote.getPublicKey==='function'?async()=>hexKey(await remote.getPublicKey()):keyFromSigning(sign))
   }finally{clearTimeout(timeout);await remote.close()}
 }

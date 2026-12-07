@@ -961,6 +961,7 @@ You can ask again from|Puedes pedirlo de nuevo desde el
 Link a different Nostr account|Vincular otra cuenta de Nostr
 Sign with the new account. It replaces this one for withdrawals right away.|Firma con la cuenta nueva. Reemplazará a esta para los retiros de inmediato.
 Done. Withdrawals now use the new account.|Listo. Los retiros ahora usan la cuenta nueva.
+Next, sign with the account linked to your earnings to confirm.|Luego, firma con la cuenta vinculada a tus ganancias para confirmarlo.
 No Nostr account is linked to your earnings yet. Sign in to link one.|Todavía no hay una cuenta de Nostr vinculada a tus ganancias. Inicia sesión para vincular una.
 Invalid or expired signature.|La firma no es válida o expiró.
 This account is already linked to your earnings.|Esta cuenta ya está vinculada a tus ganancias.

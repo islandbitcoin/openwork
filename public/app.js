@@ -109,6 +109,9 @@ function keyChangeNotice(change){
   line('A new Nostr account is waiting to be linked to your earnings. It can withdraw from ',localDay(change.due),'.');
   line('Until then, only the account linked now can withdraw. If you did not ask for this, sign in with that account to stop it.');
   line('New account: ',node('code',change.newKey));
+  // The stop is the cookieless keep event signed by the account linked now, never a sign-in:
+  // another holder of this cookie could keep replacing the one sign-in challenge per worker.
+  box.append(stopChangeControls());
  }else if(change.state==='done')line('Your earnings are linked to a new Nostr account since ',localDay(change.endedAt),'.');
  else if(change.state==='cancelled')line('The change was stopped on ',localDay(change.endedAt),' because the account linked to your earnings signed in.');
  else if(change.state==='stopped')line('OpenWork stopped this change on ',localDay(change.endedAt),'.');
@@ -136,6 +139,40 @@ function keyChangeChoices(id){
  void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved)local.textContent='Use the account on this device'}).catch(()=>{});
  choices.append(local,remote);wrap.append(choices,panel,status);return wrap;
 }
+// "Link a different Nostr account": both accounts sign the same one-time challenge. First the
+// new account's key is read; then the account linked now signs `old`, whose 'p' tag names that
+// key; then the new account signs `event`. The server records an immediate change only with a
+// valid `old`; without one it records a 14-day wait.
+function linkDifferentChoices(id){
+ const wrap=node('div'),choices=node('div'),confirm=node('div'),panel=node('div',undefined,'profile-signer'),oldPanel=node('div',undefined,'profile-signer'),status=node('p');
+ status.setAttribute('role','status');confirm.hidden=true;let pick=null;
+ const choose=(label,options)=>btn(label,()=>{confirm.hidden=true;const p=pick;pick=null;p?.(options)},'secondary');
+ const oldLocal=choose('Confirm on this device',{local:true});
+ confirm.append(node('p','Next, sign with the account linked to your earnings to confirm.'),oldLocal,choose('Use a Nostr signer',{}));
+ const oldSigner=()=>new Promise(resolve=>{pick=resolve;confirm.hidden=false;void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{oldLocal.hidden=!saved}).catch(()=>{oldLocal.hidden=true})});
+ const run=(label,options)=>btn(label,async()=>{
+  for(const b of choices.children)b.disabled=true;status.textContent='';
+  try{
+   const result=await withSigner(panel,status,options,async(signNew,newKey)=>{
+    const key=await newKey(),oldOptions=await oldSigner();
+    const template=await api('payout-key/challenge',{});
+    const old=await withSigner(oldPanel,status,oldOptions,signOld=>signOld({...template,tags:[...template.tags,['p',key]]}));
+    const event=await signNew(template);
+    return api('payout-key/change',{event,old});
+   });
+   panel.replaceChildren();oldPanel.replaceChildren();status.textContent='';
+   if(epoch===id)await render('Earnings');
+   if(result.state==='done'&&epoch===id)N.textContent='Done. Withdrawals now use the new account.';
+  }catch(e){
+   panel.replaceChildren();oldPanel.replaceChildren();confirm.hidden=true;pick=null;status.replaceChildren();
+   if(e.status===429&&e.data?.askAgain)status.append('A change was stopped recently. ','You can ask again from ',localDay(e.data.askAgain),'.');
+   else status.textContent=e.status?e.message:'Invalid or expired signature.';
+  }finally{for(const b of choices.children)b.disabled=false}
+ });
+ const local=run('Create a new account on this device',{local:true,create:true}),remote=run('Use a Nostr signer',{});
+ void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved)local.textContent='Use the account on this device'}).catch(()=>{});
+ choices.append(local,remote);wrap.append(choices,panel,confirm,oldPanel,status);return wrap;
+}
 // Earnings: balance, withdrawal, payouts and work history, shown on You.
 function earnings(s,w,id,change){const c=box();c.id='earnings';c.append(node('span','EARNINGS','eyebrow'));c.append(node('h2',w.available+' sats available'),node('p',s.pending+' submissions awaiting review.'));if(change)c.append(keyChangeNotice(change));for(const pay of w.payouts||[])c.append(node('p',pay.amount+' sats · '+pay.state));if(w.available>0&&!w.withdrawalVerified){
  // Audit H1: only the enrolled payout key, signed in the last five minutes, withdraws.
@@ -155,7 +192,7 @@ function earnings(s,w,id,change){const c=box();c.id='earnings';c.append(node('sp
 }if(w.available>0&&w.withdrawalVerified){const part=w.withdrawable||w.available;if(part<w.available)c.append(node('p','Withdraw up to '+part+' sats at a time. The rest stays available.'));closeCamera=withdrawForm(c,part,async(invoice,amount)=>{try{await api('wallet/pay',{invoice,amount})}catch(e){if(e.message==='Sign again with the Nostr account linked to your earnings.'&&epoch===id){await render('Earnings');N.textContent=e.message;return}throw e}if(epoch===id)await render('Earnings')},w.amountlessSupported===true)}if(w.withdrawalVerified){
  // The enrolled key just signed in, so a change signed by the new key applies at once.
  const more=node('details'),summary=node('summary','Link a different Nostr account');
- more.append(summary,node('p','Sign with the new account. It replaces this one for withdrawals right away.'),keyChangeChoices(id));c.append(more);
+ more.append(summary,node('p','Sign with the new account. It replaces this one for withdrawals right away.'),linkDifferentChoices(id));c.append(more);
 }if((w.payouts||[]).some(p=>p.state!=='paid'&&p.state!=='failed'))c.append(btn('Check payment status',async()=>{try{await api('wallet/reconcile',{});await render('Earnings')}catch(e){N.textContent=e.message}},'secondary'));if(s.history.length)c.append(node('h3','Recent work'));const more=node('details');more.append(node('summary','Earlier work ('+Math.max(0,s.history.length-3)+')'));for(const [i,x] of s.history.entries()){const why={outside:'Outside the task area',boundary:'Location overlaps the edge of the task area',poor_fix:'Location was too imprecise',capture_time:'Capture time could not be verified',photo_uncertain:'Photo needs a second look',repeat:'Possible repeat photo',location_only:'Location verified',venue_and_photo:'Venue and photo verified'}[x.reviewReason];const row=node('p');row.append(node('span',({'campaign:caracas-50-v1':'Poster campaign','tester:venue-ten':'Venue test','demo:venue-one-v1':'Venue demonstration','room:posters-25':'Venue posters','leo:impressions':'First impressions video'})[x.mission]||(x.mission.startsWith('posted:')?'Posted task':x.mission)),' · ',node('span',x.state),' · '+x.amount+' sats');if(why)row.append(' · ',node('span',why));(i<3?c:more).append(row)}if(s.history.length>3)c.append(more);if(!s.history.length)c.append(node('small','Your work history will appear here.'));return c}
 // Only explicit local destinations may follow sign-in.
 function signInReturn(){
