@@ -951,7 +951,7 @@ You can link a new Nostr account. It can withdraw after 14 days. Until then, the
 Create a new account on this device|Crear una cuenta nueva en este dispositivo
 Use the account on this device|Usar la cuenta de este dispositivo
 A new Nostr account is waiting to be linked to your earnings. It can withdraw from|Una cuenta de Nostr nueva está esperando para vincularse a tus ganancias. Podrá retirar desde el
-Until then, only the account linked now can withdraw. If you did not ask for this, sign in with that account to stop it.|Hasta entonces, solo la cuenta vinculada ahora puede retirar. Si no pediste este cambio, inicia sesión con esa cuenta para detenerlo.
+Until then, only the account linked now can withdraw. If you did not ask for this, use Stop a change and sign with that account.|Hasta entonces, solo la cuenta vinculada ahora puede retirar. Si no pediste este cambio, usa Detener un cambio y firma con esa cuenta.
 New account:|Cuenta nueva:
 Your earnings are linked to a new Nostr account since|Tus ganancias están vinculadas a una cuenta de Nostr nueva desde el
 The change was stopped on|El cambio se detuvo el

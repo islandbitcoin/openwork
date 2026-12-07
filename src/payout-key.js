@@ -146,8 +146,12 @@ export async function sessionReplaced(db, tokenHash) {
 
 // Admin dashboard: every waiting request and the ended ones of the last 30 days.
 // Worker id prefixes, balances and recent recovery use; no keys.
+// The admin view and stop carry on past a row the database refuses (the settle has already
+// done every other row); the error text is logged, as the cron does.
+const settleForAdmin = db => settleKeyChanges(db).catch(e => console.warn('Key change settlement deferred.', String(e?.message ?? e)))
+
 export async function keyChangesAdmin(db) {
- await settleKeyChanges(db)
+ await settleForAdmin(db)
  const [waiting, ended] = await Promise.all([
   db.prepare(`SELECT c.id,substr(c.worker,1,8) AS worker,c.requested_ms AS requestedAt,c.due_ms AS due,
     coalesce((SELECT sats FROM wallet_available WHERE worker=c.worker),0) AS sats,
@@ -162,7 +166,7 @@ export async function keyChangesAdmin(db) {
 
 export async function stopKeyChange({db, id, admin, fail}) {
  if (!Number.isSafeInteger(id) || id < 1) fail(400, 'Invalid request.')
- await settleKeyChanges(db)
+ await settleForAdmin(db)
  const r = await db.prepare(`UPDATE payout_key_changes SET state='stopped',ended_ms=unixepoch()*1000,ended_by='admin',stopped_by=?
   WHERE id=? AND state='waiting' AND due_ms>unixepoch()*1000`).bind(admin, id).run()
  if (r.meta.changes !== 1) fail(409, KEY_CHANGE_ERRORS.notWaiting)

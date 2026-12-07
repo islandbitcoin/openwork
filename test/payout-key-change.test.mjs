@@ -668,3 +668,26 @@ test('the screen\'s short npub matches the server\'s, so the stop offers this de
  const f=await recoveryFixture()
  for(const hex of ['0'.repeat(64),'f'.repeat(64),...Array.from({length:20},()=>f.hex(f.key()))])assert.equal(client(hex),server(hex),hex)
 })
+
+test('the admin list and stop carry on past a row the database refuses, and log the error text',async()=>{
+ const f=await recoveryFixture(),clock=clockOf(f),a=await enrolled(f),d=await enrolled(f),x=f.key(),check=frozen(f)
+ f.db.prepare(`INSERT INTO payout_key_changes(id,worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state,ended_ms)
+  SELECT 100,id,'now',payout_pubkey,?,unixepoch()*1000,unixepoch()*1000,'done',unixepoch()*1000 FROM workers WHERE id=?`).run(f.hex(x),d.id)
+ f.db.exec('DROP TRIGGER check_payout_key_change')
+ f.db.prepare(`INSERT INTO payout_key_changes(id,worker,kind,old_pubkey,new_pubkey,requested_ms,due_ms,state)
+  SELECT 50,id,'wait',payout_pubkey,?,unixepoch()*1000,unixepoch()*1000+1209600000,'waiting' FROM workers WHERE id=?`).run(f.hex(f.key()),d.id)
+ clock(15*DAY)
+ await f.call('nostr/logout',a.cookie,{});askRaw(f,a.id,f.hex(f.key()))
+ const admin=await f.session();assert.equal(await f.login(admin,f.admin),200)
+ const warns=[],warn=console.warn;console.warn=(...m)=>warns.push(m.join(' '))
+ try{
+  const listed=await f.adminJobs(admin,true)
+  assert.deepEqual(listed.keyChanges.waiting.map(r=>r.worker).sort(),[a.id.slice(0,8),d.id.slice(0,8)].sort())
+  const rid=latest(f,a.id).id
+  assert.equal((await f.call('admin/key-changes/stop',admin,{id:rid})).status,200)
+ }finally{console.warn=warn}
+ assert.equal(latest(f,a.id).state,'stopped')
+ assert.ok(warns.length>=2&&warns.every(w=>/^Key change settlement deferred\. Key change settlement failed for request 50: .*payout key already enrolled/.test(w)),warns.join('\n'))
+ assert.equal(payoutKey(f,d.id),f.hex(x));assert.equal(payoutKey(f,a.id),f.hex(a.owner))
+ check()
+})

@@ -108,7 +108,7 @@ function keyChangeNotice(change){
  const line=(...parts)=>{const p=node('p');p.append(...parts);box.append(p)};
  if(change.state==='waiting'){
   line('A new Nostr account is waiting to be linked to your earnings. It can withdraw from ',localDay(change.due),'.');
-  line('Until then, only the account linked now can withdraw. If you did not ask for this, sign in with that account to stop it.');
+  line('Until then, only the account linked now can withdraw. If you did not ask for this, use Stop a change and sign with that account.');
   line('New account: ',node('code',change.newKey));
   // The stop is the cookieless keep event signed by the account linked now, never a sign-in:
   // another holder of this cookie could keep replacing the one sign-in challenge per worker.
@@ -119,8 +119,8 @@ function keyChangeNotice(change){
  if(change.askAgain>Date.now())line('You can ask again from ',localDay(change.askAgain),'.');
  return box;
 }
-// The new key signs a one-time challenge. The server alone decides whether the change is
-// immediate (the enrolled key signed in the last five minutes) or waits 14 days.
+// Lost the enrolled key: only the new key signs a one-time challenge, so the server records a
+// 14-day wait. An immediate change needs the enrolled key's own signature (linkDifferentChoices).
 function keyChangeChoices(id){
  const wrap=node('div'),choices=node('div'),panel=node('div',undefined,'profile-signer'),status=node('p');status.setAttribute('role','status');
  const run=(label,options,cls)=>btn(label,async()=>{
@@ -176,7 +176,9 @@ function linkDifferentChoices(id){
   }finally{if(mine===attempt)for(const b of choices.children)b.disabled=false}
  });
  const local=run('Create a new account on this device',{local:true,create:true}),remote=run('Use a Nostr signer',{});
- void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved)local.textContent='Use the account on this device'}).catch(()=>{});
+ // This device holds at most one key, and while Earnings are verified it is usually the linked one,
+ // so with a key here only a Nostr signer can be the new account.
+ void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved)local.hidden=true}).catch(()=>{});
  choices.append(local,remote);wrap.append(choices,panel,confirm,oldPanel,cancel,status);return wrap;
 }
 // Earnings: balance, withdrawal, payouts and work history, shown on You.
