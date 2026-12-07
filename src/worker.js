@@ -150,11 +150,12 @@ export default {async scheduled(event,env,ctx){
    //  offered; each withdrawal still needs that key's own signature.
    // payoutKeyFresh: that sign-in is under five minutes old, so an immediate key change is offered.
    // payoutKeyLinked: an enrolled key exists, so the screen offers "Lost access" only then.
-   // linkedKey: the enrolled key in short form, so the screen signs on this device when it holds it.
+   // linkedKey: the enrolled key in short form, so the screen signs on this device when it holds it;
+   //  only to a browser signed in with that key, so another holder of the cookie is not told which account to ask for.
    const payoutKeySignedIn=await enrolledKeySignedIn(db,id)
    const payoutKeyFresh=await hasRecentPayoutSignIn(db,id)
    const linked=await db.prepare('SELECT payout_pubkey FROM workers WHERE id=?').bind(id).first('payout_pubkey')
-   return json({...await result.json(),payoutKeySignedIn,payoutKeyFresh,payoutKeyLinked:!!linked,linkedKey:linked?shortNpub(linked):null})
+   return json({...await result.json(),payoutKeySignedIn,payoutKeyFresh,payoutKeyLinked:!!linked,linkedKey:linked&&payoutKeySignedIn?shortNpub(linked):null})
   }
   // A withdrawal's one-time challenge, for this worker only, made by a cookie-holding
   // browser signed in with the enrolled key. It is signed by that key (proveWithdrawal).
@@ -170,7 +171,7 @@ export default {async scheduled(event,env,ctx){
    // it signed this invoice over a one-time challenge, spent here before any payment step.
    // A sign-in grant alone belongs to the cookie, which others may hold, and is never enough.
    if(!await enrolledKeySignedIn(db,id))fail(403,PAYOUT_KEY_REQUIRED);
-   const x=await body(req,8192);
+   const x=await body(req,4096);
    await proveWithdrawal({db,id,req,now:Date.now(),fail,x,hash});
    return await forge(req,env,{id,body:async()=>x,json,fail});
   }

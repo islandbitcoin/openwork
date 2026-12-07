@@ -143,6 +143,30 @@ test('an immediate key change signs the plain-language text: an event without it
  for(const s of Object.values(SIGNING_TEXT))assert.ok(!/[–—]|crypto/i.test(s),s)
 })
 
+test('the balance names the linked account only to a browser signed in with it',async()=>{
+ const f=await recoveryFixture(),{owner,cookie}=await enrolled(f)
+ assert.equal((await(await f.call('wallet/balance',cookie)).json()).linkedKey,shortNpub(f.hex(owner)))
+ // Another key signs in on the same cookie: still signed in, Withdraw not offered, no linked account named.
+ assert.equal(await f.login(cookie,f.key()),200)
+ const w=await(await f.call('wallet/balance',cookie)).json()
+ assert.deepEqual([w.payoutKeyLinked,w.payoutKeySignedIn,w.linkedKey],[true,false,null])
+ assert.equal(await f.login(cookie,owner),200)
+ assert.equal((await(await f.call('wallet/balance',cookie)).json()).linkedKey,shortNpub(f.hex(owner)))
+})
+
+test('two withdrawals sent together with one signed event: exactly one passes the gate',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),check=frozen(f)
+ const t=await payChallenge(f,cookie)
+ const data={invoice:'not-an-invoice',event:f.sign({...t,tags:[...t.tags,['invoice',sha('not-an-invoice')]]},owner).event}
+ // Both requests read the live challenge before either spends it; the conditional spend lets one through.
+ const rs=await Promise.all([f.call('wallet/pay',cookie,data),f.call('wallet/pay',cookie,data)])
+ const got=await Promise.all(rs.map(async r=>[r.status,(await r.json()).error]))
+ assert.deepEqual(got.map(g=>g[0]).sort(),[400,403])
+ assert.equal(got.find(g=>g[0]===403)[1],REFUSED)
+ assert.equal(live(f,id),null)
+ check()
+})
+
 test('migration 0055: a challenge row is for change, save or withdraw, and nothing else',async()=>{
  const f=await recoveryFixture(),{id}=await enrolled(f)
  const put=a=>f.db.prepare('INSERT INTO payout_key_nonce(worker,action,nonce,deadline) VALUES(?,?,?,1)').run(id,a,'n-'+a)
