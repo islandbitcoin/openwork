@@ -59,7 +59,8 @@ test('the withdrawal key confirmation switches in both languages',()=>{
   ['Confirm on this device','Confirmar en este dispositivo'],
   ['Use a Nostr signer','Usar una aplicación de Nostr'],
   ['Use the Nostr account linked to your earnings.','Usa la cuenta de Nostr vinculada a tus ganancias.'],
-  ['Sign again with the Nostr account linked to your earnings.','Vuelve a firmar con la cuenta de Nostr vinculada a tus ganancias.']
+  ['Sign again with the Nostr account linked to your earnings.','Vuelve a firmar con la cuenta de Nostr vinculada a tus ganancias.'],
+  ['Each withdrawal asks the Nostr account linked to your earnings to sign it.','Cada retiro le pide a la cuenta de Nostr vinculada a tus ganancias que lo firme.']
  ]){assert.equal(translate(en,'es'),es);assert.equal(translate(es,'en'),en)}
 })
 

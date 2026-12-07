@@ -946,6 +946,7 @@ Confirm on this device|Confirmar en este dispositivo
 Use a Nostr signer|Usar una aplicación de Nostr
 Use the Nostr account linked to your earnings.|Usa la cuenta de Nostr vinculada a tus ganancias.
 Sign again with the Nostr account linked to your earnings.|Vuelve a firmar con la cuenta de Nostr vinculada a tus ganancias.
+Each withdrawal asks the Nostr account linked to your earnings to sign it.|Cada retiro le pide a la cuenta de Nostr vinculada a tus ganancias que lo firme.
 Lost access to this Nostr account?|¿Perdiste el acceso a esta cuenta de Nostr?
 You can link a new Nostr account. It can withdraw after 14 days. Until then, the account linked now can stop the change.|Puedes vincular una cuenta de Nostr nueva. Podrá retirar después de 14 días. Mientras tanto, la cuenta vinculada ahora puede detener el cambio.
 Create a new account on this device|Crear una cuenta nueva en este dispositivo

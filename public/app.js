@@ -1,4 +1,4 @@
-import {account,configureSignOut,localDay,replacedNotice,signIn,stopChangeControls,withSigner} from './account.js';
+import {account,configureSignOut,localDay,replacedNotice,signIn,signedWithdrawal,stopChangeControls,withSigner} from './account.js';
 import {setupLanguage} from './language.js';
 import {withdrawForm} from './withdraw.js';
 const $=s=>document.querySelector(s),V=$('#view'),N=$('#notice'),H=$('#heading');let closeCamera=()=>{};let tab='League',epoch=0;
@@ -182,15 +182,16 @@ function linkDifferentChoices(id){
  choices.append(local,remote);wrap.append(choices,panel,confirm,oldPanel,cancel,status);return wrap;
 }
 // Earnings: balance, withdrawal, payouts and work history, shown on You.
-function earnings(s,w,id,change){const c=box();c.id='earnings';c.append(node('span','EARNINGS','eyebrow'));c.append(node('h2',w.available+' sats available'),node('p',s.pending+' submissions awaiting review.'));if(change)c.append(keyChangeNotice(change));for(const pay of w.payouts||[])c.append(node('p',pay.amount+' sats · '+pay.state));if(w.available>0&&!w.withdrawalVerified){
- // Audit H1: only the enrolled payout key, signed in the last five minutes, withdraws.
- // A worker with no enrolled key enrolls with this same sign-in.
+function earnings(s,w,id,change){const c=box();c.id='earnings';c.append(node('span','EARNINGS','eyebrow'));c.append(node('h2',w.available+' sats available'),node('p',s.pending+' submissions awaiting review.'));if(change)c.append(keyChangeNotice(change));for(const pay of w.payouts||[])c.append(node('p',pay.amount+' sats · '+pay.state));if(w.available>0&&!w.payoutKeySignedIn){
+ // Audit H1: Withdraw is offered to a browser signed in with the enrolled key, which then
+ // signs each withdrawal. This step remains for a worker with no enrolled key, who enrolls
+ // with this same sign-in, and for a browser signed in with any other account.
  const panel=node('div'),status=node('p');status.setAttribute('role','status');
  const verify=(label,local,cls)=>btn(label,async function(){
   const activeButton=this;activeButton.disabled=true;
   try{await signIn(panel,status,async()=>{
    const current=await api('wallet/balance');
-   if(!current.withdrawalVerified){panel.replaceChildren();status.textContent='Use the Nostr account linked to your earnings.';return}
+   if(!current.payoutKeySignedIn){panel.replaceChildren();status.textContent='Use the Nostr account linked to your earnings.';return}
    if(epoch===id)await render('Earnings');
   },{local})}finally{activeButton.disabled=false}
  },cls);
@@ -198,7 +199,11 @@ function earnings(s,w,id,change){const c=box();c.id='earnings';c.append(node('sp
  // Lost the enrolled key: a new one asks, and waits 14 days unless the enrolled key or an admin stops it.
  // Only for a worker with an enrolled key (balance payoutKeyLinked): with none, the sign-in above enrolls.
  if(w.payoutKeyLinked===true&&change?.state!=='waiting'&&!(change?.askAgain>Date.now()))c.append(node('h3','Lost access to this Nostr account?'),node('p','You can link a new Nostr account. It can withdraw after 14 days. Until then, the account linked now can stop the change.'),keyChangeChoices(id));
-}if(w.available>0&&w.withdrawalVerified){const part=w.withdrawable||w.available;if(part<w.available)c.append(node('p','Withdraw up to '+part+' sats at a time. The rest stays available.'));closeCamera=withdrawForm(c,part,async(invoice,amount)=>{try{await api('wallet/pay',{invoice,amount})}catch(e){if(e.message==='Sign again with the Nostr account linked to your earnings.'&&epoch===id){await render('Earnings');N.textContent=e.message;return}throw e}if(epoch===id)await render('Earnings')},w.amountlessSupported===true)}if(w.withdrawalVerified){
+}if(w.available>0&&w.payoutKeySignedIn){const part=w.withdrawable||w.available;if(part<w.available)c.append(node('p','Withdraw up to '+part+' sats at a time. The rest stays available.'));c.append(node('p','Each withdrawal asks the Nostr account linked to your earnings to sign it.'));
+ // The linked account signs this invoice inside the Withdraw tap: on this device when it
+ // holds that account, otherwise in a Nostr signer, one approval (account.js signedWithdrawal).
+ const signPanel=node('div',undefined,'profile-signer'),signStatus=node('p');signStatus.setAttribute('role','status');
+ closeCamera=withdrawForm(c,part,async(invoice,amount)=>{try{await signedWithdrawal(signPanel,signStatus,invoice,amount,w.linkedKey)}catch(e){if(e.message==='Sign again with the Nostr account linked to your earnings.'&&epoch===id){await render('Earnings');N.textContent=e.message;return}throw e}finally{signPanel.replaceChildren();signStatus.textContent=''}if(epoch===id)await render('Earnings')},w.amountlessSupported===true);c.append(signPanel,signStatus)}if(w.payoutKeyFresh){
  // The enrolled key just signed in, so a change signed by the new key applies at once.
  const more=node('details'),summary=node('summary','Link a different Nostr account');
  more.append(summary,node('p','Sign with the account linked now and with the new one. The new one replaces it for withdrawals right away.'),linkDifferentChoices(id));c.append(more);

@@ -79,6 +79,29 @@ async function localShortKey(){
  if(!saved)return null
  return shortNpub((await saved.sign({kind:27235,created_at:Math.floor(Date.now()/1000),tags:[],content:''})).pubkey)
 }
+// One withdrawal, signed by the account linked to the earnings (src/payout-key.js
+// proveWithdrawal): a fresh challenge, then that account signs it with the invoice's
+// SHA-256 and the amount. When this device holds the linked account (`linked`, the
+// balance's short form) it signs here, inside the Withdraw tap; otherwise a Nostr signer
+// approves it, once. Resolves to the pay answer; errors carry the server's text and status.
+export async function signedWithdrawal(panel,status,invoice,amount,linked){
+ let local=false
+ try{local=!!linked&&await localShortKey()===linked}catch{}
+ // Only the pay call's timeout means "payment status unknown" (withdraw.js); a slow challenge is a plain failure.
+ const post=async(path,body)=>{
+  const r=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)})
+   .catch(e=>{if(path!=='wallet/pay'&&e?.name==='TimeoutError')throw Error('Could not connect.');throw e})
+  const j=await r.json().catch(()=>({error:'The server could not confirm the request.'}))
+  if(!r.ok)throw Object.assign(Error(j.error||'Could not connect.'),{status:r.status,data:j})
+  return j
+ }
+ return withSigner(panel,status,{local},async sign=>{
+  const template=await post('wallet/pay-challenge',{})
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(invoice))),b=>b.toString(16).padStart(2,'0')).join('')
+  const event=await sign({...template,tags:[...template.tags,['invoice',digest],['amount',String(amount)]]})
+  return post('wallet/pay',{invoice,amount,event})
+ })
+}
 // "Stop a change": the enrolled key signs on this device or in a Nostr signer. With `linked`
 // (the account linked now, short form) it names that account and offers this device only
 // when this device holds that account.
