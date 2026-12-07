@@ -46,19 +46,21 @@ export async function reviewerLogin({db,id,npub,scope,op,req,now,fail,body,json,
  return json(personal?{signedIn:true}:{reviewer:true})
 }
 // A NIP-98 style event (kind 27235) for one POST to `url`, signed within 120 s of
-// the Worker clock, with no content and exactly the tags [u, method] plus, when a
-// challenge is given, [challenge]. `key`, when given, is the only signer accepted.
-// `extra` tags, when given, follow those in order (the payout key change's ['p', new key]).
-export function nostrEventShape({e,url,challenge,now,key,extra=[]}){
+// the Worker clock, with exactly `content` (empty unless given: the payout key change
+// and the withdrawal carry a plain sentence a signer app can show) and exactly the
+// tags [u, method] plus, when a challenge is given, [challenge]. `key`, when given, is
+// the only signer accepted. `extra` tags, when given, follow those in order (the payout
+// key change's ['p', new key], the withdrawal's ['invoice', hash] and ['amount', sats]).
+export function nostrEventShape({e,url,challenge,now,key,extra=[],content=''}){
  const tags=[['u',url],['method','POST'],...(challenge===undefined?[]:[['challenge',challenge]]),...extra]
  return e?.kind===27235&&Number.isSafeInteger(e.created_at)&&Math.abs(now/1000-e.created_at)<=120
   &&typeof e.pubkey==='string'&&/^[0-9a-f]{64}$/.test(e.pubkey)&&(key===undefined||e.pubkey===key)
-  &&e.content===''&&JSON.stringify(e.tags)===JSON.stringify(tags)
+  &&e.content===content&&JSON.stringify(e.tags)===JSON.stringify(tags)
 }
 // The event id is the hash of its serialization and the Schnorr signature is the signer's.
 export async function nostrSignatureValid(e,hash){
- const digest=await hash(JSON.stringify([0,e.pubkey,e.created_at,e.kind,e.tags,'']))
+ const digest=await hash(JSON.stringify([0,e.pubkey,e.created_at,e.kind,e.tags,typeof e.content==='string'?e.content:'']))
  try{return e.id===digest&&typeof e.sig==='string'&&/^[0-9a-f]{128}$/.test(e.sig)&&schnorr.verify(BufferFree(e.sig),BufferFree(digest),BufferFree(e.pubkey))}catch{return false}
 }
-export async function verifyNostrEvent({e,url,challenge,now,hash,key,extra}){return nostrEventShape({e,url,challenge,now,key,extra})&&await nostrSignatureValid(e,hash)}
+export async function verifyNostrEvent({e,url,challenge,now,hash,key,extra,content}){return nostrEventShape({e,url,challenge,now,key,extra,content})&&await nostrSignatureValid(e,hash)}
 function BufferFree(s){return Uint8Array.from(s.match(/../g),x=>parseInt(x,16))}

@@ -30,7 +30,28 @@ export async function recoveryFixture(given){
   event.sig=Buffer.from(schnorr.sign(Buffer.from(event.id,'hex'),secret)).toString('hex')
   return {event}
  }
- const login=async(cookie,secret,prefix='nostr/')=>(await call(prefix+'login',cookie,sign(await challenge(cookie,prefix),secret))).status
+ // The last key that signed in personally on each cookie: the person at that browser.
+ const signers=new Map()
+ const login=async(cookie,secret,prefix='nostr/')=>{
+  const s=(await call(prefix+'login',cookie,sign(await challenge(cookie,prefix),secret))).status
+  if(s===200&&prefix==='nostr/')signers.set(cookie,secret)
+  return s
+ }
+ // A withdrawal as the screen sends it: `secret` (by default the last personal signer of
+ // this cookie) signs a fresh /api/wallet/pay-challenge with ['invoice', SHA-256 of the
+ // invoice] and, when given, ['amount', amount]. With no signer, or when the challenge is
+ // refused, the body carries no event. `template` signs that challenge instead; `edit`
+ // changes the event before signing. The response carries `sent`, the body, for replays.
+ // The suite's "withdraws": a body past every gate stops at invoice validation (400).
+ const withdraw=async(cookie,{secret=signers.get(cookie),invoice='not-an-invoice',amount,template,edit=e=>e}={})=>{
+  const data={invoice,...(amount===undefined?{}:{amount})}
+  const t=secret&&(template??await(await call('wallet/pay-challenge',cookie,{})).json())
+  if(t?.tags){
+   const h=createHash('sha256').update(String(invoice)).digest('hex')
+   data.event=sign(edit({...t,tags:[...t.tags,['invoice',h],...(amount===undefined?[]:[['amount',String(amount)]])]}),secret).event
+  }
+  const r=await call('wallet/pay',cookie,data);r.sent=data;return r
+ }
  const status=async cookie=>(await call('nostr/status',cookie)).json()
  const workerOf=()=>db.prepare('SELECT id FROM workers ORDER BY rowid DESC').get().id
  const earn=(id,n)=>{
@@ -47,5 +68,5 @@ export async function recoveryFixture(given){
  const row=(table,id)=>({...db.prepare('SELECT pubkey,nonce,deadline,until_ms FROM '+table+' WHERE worker=?').get(id)})
  // The job dashboard's campaign summary needs a funded campaign; only its sign-in gate matters here.
  const adminJobs=async(cookie,body)=>{env.CAMPAIGN_ENABLED='0';try{const r=await call('admin/jobs',cookie);return body?r.json():r.status}finally{env.CAMPAIGN_ENABLED='1'}}
- return {db,env,call,adminJobs,session,challenge,sign,login,status,workerOf,earn,restore,saveCode,row,key,hex,admin,campaign,additional}
+ return {db,env,call,adminJobs,session,challenge,sign,login,withdraw,status,workerOf,earn,restore,saveCode,row,key,hex,admin,campaign,additional}
 }

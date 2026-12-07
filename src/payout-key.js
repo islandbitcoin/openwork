@@ -1,7 +1,7 @@
 // Changing the withdrawal key (migration 0055). The database holds every rule;
 // this module repeats the checks so each refusal gets a clear message.
 //  change: the cookie holder signs `event` with the new key over a one-time
-//          challenge. With a valid `old` event on the same challenge, signed by
+//          challenge (content SIGNING_TEXT.change, as `old`). With a valid `old` event on the same challenge, signed by
 //          the enrolled key and naming the new key in a 'p' tag, the key changes
 //          now (the DB also still requires a fresh personal sign-in of the
 //          enrolled key). Without `old` the request waits 14 days by the DB
@@ -45,13 +45,20 @@ async function pausedUntil(db, worker) {
 }
 
 // The paths each challenge is made for: the event must name this URL and POST.
-const CHALLENGE_PATHS = {change: '/api/payout-key/change', save: '/api/recovery/save'}
+const CHALLENGE_PATHS = {change: '/api/payout-key/change', save: '/api/recovery/save', withdraw: '/api/wallet/pay'}
+// What a signer app shows for the request (review note C5), checked exactly by the
+// server. English only: our own screens never show it, a signer app does.
+// The recovery save keeps an empty content.
+export const SIGNING_TEXT = {
+ change: 'OpenWork: change the Nostr account linked to your earnings.',
+ withdraw: 'OpenWork: withdraw from your earnings to the Lightning invoice in this request.',
+}
 
 export async function keyChangeChallenge({db, id, req, now, json, action = 'change'}) {
  const nonce = crypto.randomUUID()
  await db.prepare('INSERT INTO payout_key_nonce(worker,action,nonce,deadline) VALUES(?,?,?,?) ON CONFLICT(worker,action) DO UPDATE SET nonce=excluded.nonce,deadline=excluded.deadline').bind(id, action, nonce, now + CHALLENGE_MS).run()
  const url = new URL(CHALLENGE_PATHS[action], req.url).href
- return json({kind: 27235, created_at: Math.floor(now / 1000), tags: [['u', url], ['method', 'POST'], ['challenge', nonce]], content: ''})
+ return json({kind: 27235, created_at: Math.floor(now / 1000), tags: [['u', url], ['method', 'POST'], ['challenge', nonce]], content: SIGNING_TEXT[action] ?? ''})
 }
 
 const liveChallenge = (db, id, action, now) =>
@@ -71,6 +78,23 @@ export async function proveEnrolledKey({db, id, key, req, now, fail, event, hash
  if (!await spendChallenge(db, id, 'save', row.nonce, now)) fail(403, PAYOUT_KEY_REQUIRED)
 }
 
+// A withdrawal: the enrolled key signs, now, the challenge made for the pay route
+// (/api/wallet/pay-challenge), with SIGNING_TEXT.withdraw as content and, after the
+// challenge, ['invoice', SHA-256 hex of the exact invoice string sent] and, when the
+// body carries an amount, ['amount', that amount as a string]. The challenge is spent
+// here, before any payment step; any refusal answers 403 and spends nothing.
+export async function proveWithdrawal({db, id, req, now, fail, x, hash}) {
+ const refuse = () => fail(403, PAYOUT_KEY_REQUIRED)
+ if (typeof x?.invoice !== 'string' || !x.invoice) refuse()
+ const key = await db.prepare('SELECT payout_pubkey FROM workers WHERE id=?').bind(id).first('payout_pubkey')
+ const row = await liveChallenge(db, id, 'withdraw', now)
+ if (!key || !row?.nonce) refuse()
+ const url = new URL(CHALLENGE_PATHS.withdraw, req.url).href
+ const extra = [['invoice', await hash(x.invoice)], ...(x.amount === undefined ? [] : [['amount', String(x.amount)]])]
+ if (!await verifyNostrEvent({e: x.event, url, challenge: row.nonce, now, hash, key, extra, content: SIGNING_TEXT.withdraw})) refuse()
+ if (!await spendChallenge(db, id, 'withdraw', row.nonce, now)) refuse()
+}
+
 export async function changeKey({db, id, req, now, fail, body, json, hash}) {
  await settleKeyChanges(db, id)
  const current = await db.prepare('SELECT payout_pubkey FROM workers WHERE id=?').bind(id).first('payout_pubkey')
@@ -78,11 +102,11 @@ export async function changeKey({db, id, req, now, fail, body, json, hash}) {
  const {event: e, old} = await body(req, 4096)
  const row = await liveChallenge(db, id, 'change', now)
  const url = new URL(CHALLENGE_PATHS.change, req.url).href
- if (!row?.nonce || !await verifyNostrEvent({e, url, challenge: row.nonce, now, hash})) fail(403, KEY_CHANGE_ERRORS.signature)
+ if (!row?.nonce || !await verifyNostrEvent({e, url, challenge: row.nonce, now, hash, content: SIGNING_TEXT.change})) fail(403, KEY_CHANGE_ERRORS.signature)
  // An `old` that is present must be valid: the enrolled key, this challenge, this
  // route, and the new key named. Anything else is refused and records nothing.
  const both = old !== undefined && old !== null
- if (both && !await verifyNostrEvent({e: old, url, challenge: row.nonce, now, hash, key: current, extra: [['p', e.pubkey]]})) fail(403, KEY_CHANGE_ERRORS.signature)
+ if (both && !await verifyNostrEvent({e: old, url, challenge: row.nonce, now, hash, key: current, extra: [['p', e.pubkey]], content: SIGNING_TEXT.change})) fail(403, KEY_CHANGE_ERRORS.signature)
  if (!await spendChallenge(db, id, 'change', row.nonce, now)) fail(403, KEY_CHANGE_ERRORS.signature)
  if (e.pubkey === current) fail(409, KEY_CHANGE_ERRORS.same)
  if (await db.prepare("SELECT 1 FROM payout_key_changes WHERE worker=? AND state='waiting'").bind(id).first()) fail(409, KEY_CHANGE_ERRORS.waiting)

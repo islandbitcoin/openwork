@@ -1,6 +1,8 @@
-// Payout key binding (audit H1). A withdrawal needs a personal sign-in with
+// Payout key binding (audit H1). hasRecentPayoutSignIn: a personal sign-in with
 // exactly the worker's enrolled payout key (workers.payout_pubkey, migration
-// 0054) inside the last five minutes. A personal sign-in grant lasts eight hours
+// 0054) inside the last five minutes. It no longer authorizes a withdrawal (see
+// enrolledKeySignedIn); the balance reports it so the screen offers an immediate
+// key change, whose database check (0055 'old key must sign') asks the same. A personal sign-in grant lasts eight hours
 // (SIGN_IN_GRANT_MS, which src/reviewer.js sets), so a grant that ends more than
 // 7h55m from now is fresh.
 // Sign-out and recovery set until_ms=0, so they also end this check.
@@ -38,6 +40,19 @@ export async function hasRecentPayoutSignIn(db, worker, now = Date.now()) {
     SELECT 1 FROM workers w JOIN nostr_login n ON n.worker=w.id
     WHERE w.id=? AND w.payout_pubkey IS NOT NULL AND n.pubkey=w.payout_pubkey AND n.until_ms>?
   `).bind(worker, now + SIGN_IN_GRANT_MS - PAYOUT_SIGN_IN_MS).first()
+}
+
+// A withdrawal (src/payout-key.js proveWithdrawal) needs this browser's personal
+// sign-in to be the enrolled key's, not expired, and on top of it that key's own
+// signature over a one-time challenge naming the invoice. The sign-in grant
+// belongs to the cookie, so it is never enough alone; the signature is the proof.
+export async function enrolledKeySignedIn(db, worker, now = Date.now()) {
+  if (!worker) return false
+  await settleKeyChanges(db, worker)
+  return !!await db.prepare(`
+    SELECT 1 FROM workers w JOIN nostr_login n ON n.worker=w.id
+    WHERE w.id=? AND w.payout_pubkey IS NOT NULL AND n.pubkey=w.payout_pubkey AND n.until_ms>?
+  `).bind(worker, now).first()
 }
 
 export const PAYOUT_KEY_REQUIRED = 'Sign again with the Nostr account linked to your earnings.'

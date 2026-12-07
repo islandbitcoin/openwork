@@ -34,9 +34,9 @@ CREATE INDEX payout_key_changes_by_worker ON payout_key_changes(worker,id);
 CREATE INDEX payout_key_changes_due ON payout_key_changes(due_ms) WHERE state='waiting';
 CREATE INDEX payout_key_changes_by_old_key ON payout_key_changes(old_pubkey) WHERE state='waiting';
 -- One challenge per worker and action, like nostr_login's nonce: 'change' for a
--- key change, 'save' for a recovery code on an enrolled account. A challenge
--- made for one action never serves the other.
-CREATE TABLE payout_key_nonce(worker TEXT NOT NULL REFERENCES workers(id),action TEXT NOT NULL CHECK(action IN('change','save')),
+-- key change, 'save' for a recovery code on an enrolled account, 'withdraw' for
+-- one withdrawal. A challenge made for one action never serves another.
+CREATE TABLE payout_key_nonce(worker TEXT NOT NULL REFERENCES workers(id),action TEXT NOT NULL CHECK(action IN('change','save','withdraw')),
  nonce TEXT,deadline INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(worker,action));
 -- Cookies replaced by a recovery restore, so the old browser can be told.
 CREATE TABLE retired_sessions(token_hash TEXT PRIMARY KEY,worker TEXT NOT NULL REFERENCES workers(id),at INTEGER NOT NULL);

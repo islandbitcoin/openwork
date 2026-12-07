@@ -190,20 +190,22 @@ test('a legacy worker with only a recovery code restores, signs in with any key,
  assert.equal(await f.login(restored,first),200)
  assert.equal((await status(restored)).signedIn,true)
  assert.equal((await(await call('wallet/balance',restored)).json()).available,10)
- assert.equal((await call('wallet/pay',restored,{})).status,400) // Past every sign-in gate, at invoice validation.
+ assert.equal((await f.withdraw(restored)).status,400) // Signed by `first`: past every gate, at invoice validation.
  assert.equal((await call('wallet/pay',legacy,{})).status,401)
  // A new code can be saved for the next recovery: that sign-in enrolled `first`, which signs the save.
  assert.equal(await f.saveCode(restored),undefined)
  assert.match(await f.saveCode(restored,first),/^[a-f0-9]{64}$/)
 })
 
-// Audit H1: only the enrolled payout key, signed in the last five minutes, withdraws.
-// wallet/pay with an empty body answers 400 (invoice validation) once every sign-in
-// gate has passed, and 403 when the payout key gate refuses. No mint is reached.
+// Audit H1: only the enrolled payout key withdraws: this browser is signed in with it and it
+// signs each withdrawal (f.withdraw signs as the cookie's last personal signer). wallet/pay
+// answers 400 (invoice validation) once every gate has passed, and 403 when the payout key
+// gate refuses. No mint is reached. `verified` is the balance's payoutKeyFresh, the old
+// withdrawalVerified: a sign-in by the enrolled key in the last five minutes.
 const payoutKey=(f,id)=>f.db.prepare('SELECT payout_pubkey FROM workers WHERE id=?').get(id).payout_pubkey
 const available=(f,id)=>f.db.prepare('SELECT sats FROM wallet_available WHERE worker=?').get(id)?.sats??0
-const verified=async(f,cookie)=>(await(await f.call('wallet/balance',cookie)).json()).withdrawalVerified
-const withdraw=async(f,cookie)=>(await f.call('wallet/pay',cookie,{})).status
+const verified=async(f,cookie)=>(await(await f.call('wallet/balance',cookie)).json()).payoutKeyFresh
+const withdraw=async(f,cookie)=>(await f.withdraw(cookie)).status
 
 test('only the enrolled payout key withdraws: another signer with the same cookie is refused',async()=>{
  const f=await recoveryFixture(),owner=f.key(),thief=f.key()
@@ -226,17 +228,20 @@ test('only the enrolled payout key withdraws: another signer with the same cooki
  assert.equal(available(f,id),10)
 })
 
-test('a sign-in older than five minutes cannot withdraw until the enrolled key signs again',async()=>{
+test('a sign-in older than five minutes withdraws only with a new signature by the enrolled key, never on the sign-in alone',async()=>{
  const f=await recoveryFixture(),owner=f.key()
  const cookie=await f.session(),id=f.workerOf();f.earn(id,1)
  assert.equal(await f.login(cookie,owner),200)
  const age=ms=>f.db.prepare('UPDATE nostr_login SET until_ms=? WHERE worker=?').run(Date.now()+8*3600000-ms,id)
  age(4*60000);assert.equal(await withdraw(f,cookie),400)
- // Signed in six minutes ago: still signed in for the rest of the app, not for a withdrawal.
+ // Signed in six minutes ago: the sign-in alone never withdraws (nor did a fresh one, since
+ // the signed withdrawal); the enrolled key's signature over this invoice, now, does.
  age(6*60000)
  assert.equal((await f.status(cookie)).signedIn,true)
  assert.equal(await verified(f,cookie),false)
- assert.equal(await withdraw(f,cookie),403)
+ assert.equal((await f.withdraw(cookie,{secret:null})).status,403)
+ assert.equal((await f.withdraw(cookie,{edit:e=>({...e,created_at:e.created_at-121})})).status,403)
+ assert.equal(await withdraw(f,cookie),400)
  // Signing out also ends it.
  assert.equal(await f.login(cookie,owner),200);assert.equal(await withdraw(f,cookie),400)
  await f.call('nostr/logout',cookie,{})
@@ -378,7 +383,7 @@ test('end to end: the enrolled signer withdraws and the balance drops; another s
  const routes={'GET /v1/keysets':()=>stub.getKeySets(),'POST /v1/melt/quote/bolt11':async b=>(quote=await stub.createMeltQuoteBolt11(b)),
   'POST /v1/melt/bolt11':async b=>({...quote,...await stub.meltBolt11(b)}),'POST /v1/restore':b=>stub.restore(b)}
  globalThis.fetch=async(url,init={})=>{const u=new URL(url),k=(init.method||'GET')+' '+u.pathname;calls.push(k);return routes[k]?Response.json(await routes[k](init.body?JSON.parse(init.body):undefined)):Response.json({detail:'unexpected '+k},{status:500})}
- const pay=salt=>f.call('wallet/pay',cookie,{invoice:invoice(10,Date.now(),salt)})
+ const pay=(salt,o)=>f.withdraw(cookie,{invoice:invoice(10,Date.now(),salt),...o})
  const ledger=()=>({available:available(f,id),payouts:d.prepare('SELECT count(*) n FROM wallet_payouts').get().n,unspent:d.prepare("SELECT count(*) n FROM wallet_proofs WHERE state='unspent'").get().n})
  assert.equal(await f.login(cookie,owner),200)
  assert.equal(payoutKey(f,id),f.hex(owner))
@@ -388,14 +393,23 @@ test('end to end: the enrolled signer withdraws and the balance drops; another s
  const refused=await pay(77)
  assert.equal(refused.status,403)
  assert.deepEqual(ledger(),before);assert.deepEqual(calls,[])
- // The enrolled signer signs again and the withdrawal completes against the mint.
+ // The enrolled signer signs again. Right after, a second holder of the same cookie sends
+ // the withdrawal without the owner's signature: refused, before any mint call.
  assert.equal(await f.login(cookie,owner),200)
+ assert.equal((await pay(80,{secret:null})).status,403)
+ assert.equal((await pay(81,{secret:other})).status,403)
+ assert.deepEqual(ledger(),before);assert.deepEqual(calls,[])
+ // The owner signs this invoice and the withdrawal completes against the mint.
  const done=await pay(78)
  assert.equal(done.status,200)
  assert.deepEqual(await done.json(),{state:'paid',amount:10,fee:1})
  assert.ok(calls.includes('POST /v1/melt/bolt11'))
  assert.equal(available(f,id),before.available-10)
  assert.equal(d.prepare("SELECT count(*) n FROM wallet_payouts WHERE worker=? AND state='paid' AND amount=10").get(id).n,1)
+ // The same signed request again: its challenge is spent, so nothing reaches the mint.
+ const melts=calls.length
+ assert.equal((await f.call('wallet/pay',cookie,done.sent)).status,403)
+ assert.equal(calls.length,melts);assert.equal(available(f,id),0)
  // Nothing left: a second payment is refused on the balance, and the other signer still moves nothing.
  assert.equal(await f.login(cookie,other),200)
  assert.equal((await pay(79)).status,403)

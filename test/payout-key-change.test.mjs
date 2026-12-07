@@ -5,12 +5,14 @@ import fs from 'node:fs'
 import {recoveryFixture} from './helpers/worker-fixture.mjs'
 
 // Changing the withdrawal key (migration 0055, src/payout-key.js).
-// "Withdraws" = /api/wallet/pay with an empty body answers 400 (every sign-in gate
-// passed, stopped at invoice validation); "refused" = 403. No mint is reached.
+// "Withdraws" = /api/wallet/pay, signed by the cookie's last personal signer over a
+// placeholder invoice, answers 400 (every gate passed, stopped at invoice validation);
+// "refused" = 403. No mint is reached. `verified` is the balance's payoutKeyFresh (the
+// old withdrawalVerified): a sign-in by the enrolled key in the last five minutes.
 const DAY=86400000,WAIT=14*DAY
 const payoutKey=(f,id)=>f.db.prepare('SELECT payout_pubkey FROM workers WHERE id=?').get(id).payout_pubkey
-const withdraw=async(f,cookie)=>(await f.call('wallet/pay',cookie,{})).status
-const verified=async(f,cookie)=>(await(await f.call('wallet/balance',cookie)).json()).withdrawalVerified
+const withdraw=async(f,cookie)=>(await f.withdraw(cookie)).status
+const verified=async(f,cookie)=>(await(await f.call('wallet/balance',cookie)).json()).payoutKeyFresh
 const changes=(f,id)=>f.db.prepare('SELECT * FROM payout_key_changes WHERE worker=? ORDER BY id').all(id).map(r=>({...r}))
 const latest=(f,id)=>changes(f,id).at(-1)
 const hex=b=>b instanceof Uint8Array?Buffer.from(b).toString('hex'):b
@@ -584,10 +586,10 @@ test('a cookie replaced by a recovery restore is told when, and nothing else',as
  assert.equal((await f.status(back)).sessionReplaced,undefined)
 })
 
-test('while paid work is paused the front passes the four key change routes and the recovery challenge',async()=>{
+test('while paid work is paused the front passes the four key change routes, the recovery challenge and the withdrawal challenge',async()=>{
  const {default:front}=await import('../front/entry.js')
  const env={BRAIN:{fetch:r=>new Response('brain '+new URL(r.url).pathname)}}
- for(const path of ['/api/payout-key/challenge','/api/payout-key/change','/api/payout-key/keep','/api/admin/key-changes/stop','/api/recovery/challenge']){
+ for(const path of ['/api/payout-key/challenge','/api/payout-key/change','/api/payout-key/keep','/api/admin/key-changes/stop','/api/recovery/challenge','/api/wallet/pay-challenge']){
   const r=await front.fetch(new Request('https://brain.openwork.works'+path,{method:'POST'}),env)
   assert.equal(r.status,200,path);assert.equal(await r.text(),'brain '+path)
  }
@@ -660,7 +662,7 @@ test('the balance says whether an enrolled key exists, so the screen offers "Los
  // Signed in only as the task-map reviewer: no personal sign-in, so nothing enrolled.
  const m=await f.session();f.earn(f.workerOf(),'m');assert.equal(await f.login(m,f.admin,'task-map/'),200)
  const w=await(await f.call('wallet/balance',m)).json()
- assert.equal(w.payoutKeyLinked,false);assert.equal(w.withdrawalVerified,false)
+ assert.equal(w.payoutKeyLinked,false);assert.equal(w.payoutKeyFresh,false);assert.equal(w.payoutKeySignedIn,false);assert.equal(w.linkedKey,null)
 })
 
 test('the screen\'s short npub matches the server\'s, so the stop offers this device only for the account linked now',async()=>{

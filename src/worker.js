@@ -9,8 +9,8 @@ import {caracas,cleanCaracas} from './caracas.js'
 import {syncPosterGallery} from './poster-gallery.js'
 import {activateWalletLimit,campaignCheckout,finalPosterFunding,expandTo250} from './campaign-pay.js'
 import {market,syncMarketplace} from './market.js'
-import {payoutsReady,requirePayouts,hasRecentPayoutSignIn,settleKeyChanges,PAYOUT_KEY_REQUIRED} from './payout-access.js'
-import {keyChangeChallenge,changeKey,keepKey,keyChangeStatus,sessionReplaced,stopKeyChange,proveEnrolledKey} from './payout-key.js'
+import {payoutsReady,requirePayouts,hasRecentPayoutSignIn,enrolledKeySignedIn,settleKeyChanges,PAYOUT_KEY_REQUIRED} from './payout-access.js'
+import {keyChangeChallenge,changeKey,keepKey,keyChangeStatus,sessionReplaced,stopKeyChange,proveEnrolledKey,proveWithdrawal,shortNpub} from './payout-key.js'
 import {locationResult,placeReview} from './place-review.js'
 import {forge} from './forge.js'
 import {funding} from './funding.js'
@@ -141,20 +141,38 @@ export default {async scheduled(event,env,ctx){
  if(p==='/api/wallet/fund'||p==='/api/wallet/sync')return await funding(req,env,{json,fail});
  if(p.startsWith('/api/wallet/')){
   const id=await user(req,db);
-  if(['/api/wallet/balance','/api/wallet/pay','/api/wallet/reconcile'].includes(p)&&!(await identity(env,id)).signedIn)fail(401,'Sign in with Nostr.');
+  if(['/api/wallet/balance','/api/wallet/pay','/api/wallet/pay-challenge','/api/wallet/reconcile'].includes(p)&&!(await identity(env,id)).signedIn)fail(401,'Sign in with Nostr.');
   if(p==='/api/wallet/balance'&&method==='GET'){
-   // The balance also says whether a withdrawal is authorized right now (audit H1).
    const result=await forge(req,env,{id,body,json,fail})
    if(!result.ok)return result
-   // payoutKeyLinked: whether an enrolled key exists, so the screen offers "Lost access" only then.
-   const withdrawalVerified=await hasRecentPayoutSignIn(db,id)
-   const payoutKeyLinked=!!await db.prepare('SELECT 1 FROM workers WHERE id=? AND payout_pubkey IS NOT NULL').bind(id).first()
-   return json({...await result.json(),withdrawalVerified,payoutKeyLinked})
+   // For the screen (audit H1), none of them authorizes anything:
+   // payoutKeySignedIn: this browser is signed in with the enrolled key, so Withdraw is
+   //  offered; each withdrawal still needs that key's own signature.
+   // payoutKeyFresh: that sign-in is under five minutes old, so an immediate key change is offered.
+   // payoutKeyLinked: an enrolled key exists, so the screen offers "Lost access" only then.
+   // linkedKey: the enrolled key in short form, so the screen signs on this device when it holds it.
+   const payoutKeySignedIn=await enrolledKeySignedIn(db,id)
+   const payoutKeyFresh=await hasRecentPayoutSignIn(db,id)
+   const linked=await db.prepare('SELECT payout_pubkey FROM workers WHERE id=?').bind(id).first('payout_pubkey')
+   return json({...await result.json(),payoutKeySignedIn,payoutKeyFresh,payoutKeyLinked:!!linked,linkedKey:linked?shortNpub(linked):null})
+  }
+  // A withdrawal's one-time challenge, for this worker only, made by a cookie-holding
+  // browser signed in with the enrolled key. It is signed by that key (proveWithdrawal).
+  if(p==='/api/wallet/pay-challenge'&&method==='POST'){
+   if(!await enrolledKeySignedIn(db,id))fail(403,PAYOUT_KEY_REQUIRED);
+   return await keyChangeChallenge({db,id,req,now:Date.now(),json,action:'withdraw'})
   }
   if(p==='/api/wallet/pay'){
    if(!['pilot','on'].includes(env.LIVE_PAYMENTS))fail(503,'Payouts are paused.');
-   // Only the enrolled payout key, signed in the last five minutes, moves the balance.
-   if(!await hasRecentPayoutSignIn(db,id))fail(403,PAYOUT_KEY_REQUIRED);
+   if(method!=='POST')fail(404,'Not found.');
+   if(req.headers.get('origin')!==url.origin)fail(403,'Same-origin request required.');
+   // Only the enrolled payout key moves the balance: this browser is signed in with it, and
+   // it signed this invoice over a one-time challenge, spent here before any payment step.
+   // A sign-in grant alone belongs to the cookie, which others may hold, and is never enough.
+   if(!await enrolledKeySignedIn(db,id))fail(403,PAYOUT_KEY_REQUIRED);
+   const x=await body(req,8192);
+   await proveWithdrawal({db,id,req,now:Date.now(),fail,x,hash});
+   return await forge(req,env,{id,body:async()=>x,json,fail});
   }
   return await forge(req,env,{id,body,json,fail});
  }
