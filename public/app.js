@@ -1,10 +1,10 @@
-import {account,configureSignOut,signIn} from './account.js';
+import {account,authenticate,configureSignOut,localDay,replacedNotice,signIn,stopChangeControls,withSigner} from './account.js';
 import {setupLanguage} from './language.js';
 import {withdrawForm} from './withdraw.js';
 const $=s=>document.querySelector(s),V=$('#view'),N=$('#notice'),H=$('#heading');let closeCamera=()=>{};let tab='League',epoch=0;
 function node(t,txt,cls){const e=document.createElement(t);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
 function btn(label,fn,cls='action'){const b=node('button',label,cls);b.type='button';b.onclick=fn;return b}
-async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(30000)});const j=await r.json().catch(()=>({error:'The server could not confirm the request.'}));if(!r.ok)throw Error(j.error||'Could not connect.');return j}
+async function api(path,body){const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(30000)});const j=await r.json().catch(()=>({error:'The server could not confirm the request.'}));if(!r.ok)throw Object.assign(Error(j.error||'Could not connect.'),{status:r.status,data:j});return j}
 const tabs=['You'];for(const t of tabs){const b=btn(t,()=>{location.hash=t.toLowerCase()},'navbtn');b.dataset.tab=t;$('nav').append(b)};setupLanguage();
 function box(){const c=node('section',undefined,'card');V.append(c);return c}
 // League: standing card, podium, ranked list and a small celebration when you climb.
@@ -83,7 +83,11 @@ function browserBackup(panel) {
    const signer=await localSigner();
    if(!signer)throw Error('This device has no OpenWork account key.');
    const secret=await signer.backup();
-   const {code}=await api('recovery/save',{});
+   // An enrolled account needs a fresh sign-in with its key to save a code. This device
+   // holds a key, so sign in with it once without asking and try again.
+   let code;
+   try{({code}=await api('recovery/save',{}))}
+   catch(e){if(e.status!==403)throw e;await authenticate(signer.sign);({code}=await api('recovery/save',{}))}
    recoverySaved();
    const data=new Blob([JSON.stringify({version:1,secret,code})],{type:'application/json'});
    const path=URL.createObjectURL(data);
@@ -97,8 +101,43 @@ function browserBackup(panel) {
  },'secondary');
  panel.append(save,download,status);
 }
+// Payout key change (from /api/nostr/status keyChange): the waiting or recently ended change.
+function keyChangeNotice(change){
+ const box=node('div',undefined,'key-change');box.setAttribute('role','status');
+ const line=(...parts)=>{const p=node('p');p.append(...parts);box.append(p)};
+ if(change.state==='waiting'){
+  line('A new Nostr account is waiting to be linked to your earnings. It can withdraw from ',localDay(change.due),'.');
+  line('Until then, only the account linked now can withdraw. If you did not ask for this, sign in with that account to stop it.');
+  line('New account: ',node('code',change.newKey));
+ }else if(change.state==='done')line('Your earnings are linked to a new Nostr account since ',localDay(change.endedAt),'.');
+ else if(change.state==='cancelled')line('The change was stopped on ',localDay(change.endedAt),' because the account linked to your earnings signed in.');
+ else if(change.state==='stopped')line('OpenWork stopped this change on ',localDay(change.endedAt),'.');
+ if(change.askAgain>Date.now())line('You can ask again from ',localDay(change.askAgain),'.');
+ return box;
+}
+// The new key signs a one-time challenge. The server alone decides whether the change is
+// immediate (the enrolled key signed in the last five minutes) or waits 14 days.
+function keyChangeChoices(id){
+ const wrap=node('div'),choices=node('div'),panel=node('div',undefined,'profile-signer'),status=node('p');status.setAttribute('role','status');
+ const run=(label,options,cls)=>btn(label,async()=>{
+  for(const b of choices.children)b.disabled=true;status.textContent='';
+  try{
+   const result=await withSigner(panel,status,options,async sign=>{const template=await api('payout-key/challenge',{});return api('payout-key/change',{event:await sign(template)})});
+   panel.replaceChildren();status.textContent='';
+   if(epoch===id)await render('Earnings');
+   if(result.state==='done'&&epoch===id)N.textContent='Done. Withdrawals now use the new account.';
+  }catch(e){
+   panel.replaceChildren();status.replaceChildren();
+   if(e.status===429&&e.data?.askAgain)status.append('A change was stopped recently. ','You can ask again from ',localDay(e.data.askAgain),'.');
+   else status.textContent=e.status?e.message:'Invalid or expired signature.';
+  }finally{for(const b of choices.children)b.disabled=false}
+ },cls);
+ const local=run('Create a new account on this device',{local:true,create:true},'secondary'),remote=run('Use a Nostr signer',{},'secondary');
+ void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved)local.textContent='Use the account on this device'}).catch(()=>{});
+ choices.append(local,remote);wrap.append(choices,panel,status);return wrap;
+}
 // Earnings: balance, withdrawal, payouts and work history, shown on You.
-function earnings(s,w,id){const c=box();c.id='earnings';c.append(node('span','EARNINGS','eyebrow'));c.append(node('h2',w.available+' sats available'),node('p',s.pending+' submissions awaiting review.'));for(const pay of w.payouts||[])c.append(node('p',pay.amount+' sats · '+pay.state));if(w.available>0&&!w.withdrawalVerified){
+function earnings(s,w,id,change){const c=box();c.id='earnings';c.append(node('span','EARNINGS','eyebrow'));c.append(node('h2',w.available+' sats available'),node('p',s.pending+' submissions awaiting review.'));if(change)c.append(keyChangeNotice(change));for(const pay of w.payouts||[])c.append(node('p',pay.amount+' sats · '+pay.state));if(w.available>0&&!w.withdrawalVerified){
  // Audit H1: only the enrolled payout key, signed in the last five minutes, withdraws.
  // A worker with no enrolled key enrolls with this same sign-in.
  const panel=node('div'),status=node('p');status.setAttribute('role','status');
@@ -111,7 +150,13 @@ function earnings(s,w,id){const c=box();c.id='earnings';c.append(node('span','EA
   },{local})}finally{activeButton.disabled=false}
  },cls);
  c.append(node('h3','Confirm your account to withdraw'),node('p','Sign with the Nostr account linked to your earnings. The first account you confirm becomes the only one that can withdraw them.'),verify('Confirm on this device',true),verify('Use a Nostr signer',false,'secondary'),panel,status);
-}if(w.available>0&&w.withdrawalVerified){const part=w.withdrawable||w.available;if(part<w.available)c.append(node('p','Withdraw up to '+part+' sats at a time. The rest stays available.'));closeCamera=withdrawForm(c,part,async(invoice,amount)=>{try{await api('wallet/pay',{invoice,amount})}catch(e){if(e.message==='Sign again with the Nostr account linked to your earnings.'&&epoch===id){await render('Earnings');N.textContent=e.message;return}throw e}if(epoch===id)await render('Earnings')},w.amountlessSupported===true)}if((w.payouts||[]).some(p=>p.state!=='paid'&&p.state!=='failed'))c.append(btn('Check payment status',async()=>{try{await api('wallet/reconcile',{});await render('Earnings')}catch(e){N.textContent=e.message}},'secondary'));if(s.history.length)c.append(node('h3','Recent work'));const more=node('details');more.append(node('summary','Earlier work ('+Math.max(0,s.history.length-3)+')'));for(const [i,x] of s.history.entries()){const why={outside:'Outside the task area',boundary:'Location overlaps the edge of the task area',poor_fix:'Location was too imprecise',capture_time:'Capture time could not be verified',photo_uncertain:'Photo needs a second look',repeat:'Possible repeat photo',location_only:'Location verified',venue_and_photo:'Venue and photo verified'}[x.reviewReason];const row=node('p');row.append(node('span',({'campaign:caracas-50-v1':'Poster campaign','tester:venue-ten':'Venue test','demo:venue-one-v1':'Venue demonstration','room:posters-25':'Venue posters','leo:impressions':'First impressions video'})[x.mission]||(x.mission.startsWith('posted:')?'Posted task':x.mission)),' · ',node('span',x.state),' · '+x.amount+' sats');if(why)row.append(' · ',node('span',why));(i<3?c:more).append(row)}if(s.history.length>3)c.append(more);if(!s.history.length)c.append(node('small','Your work history will appear here.'));return c}
+ // Lost the enrolled key: a new one asks, and waits 14 days unless the enrolled key or an admin stops it.
+ if(change?.state!=='waiting'&&!(change?.askAgain>Date.now()))c.append(node('h3','Lost access to this Nostr account?'),node('p','You can link a new Nostr account. It can withdraw after 14 days. Until then, the account linked now can stop the change.'),keyChangeChoices(id));
+}if(w.available>0&&w.withdrawalVerified){const part=w.withdrawable||w.available;if(part<w.available)c.append(node('p','Withdraw up to '+part+' sats at a time. The rest stays available.'));closeCamera=withdrawForm(c,part,async(invoice,amount)=>{try{await api('wallet/pay',{invoice,amount})}catch(e){if(e.message==='Sign again with the Nostr account linked to your earnings.'&&epoch===id){await render('Earnings');N.textContent=e.message;return}throw e}if(epoch===id)await render('Earnings')},w.amountlessSupported===true)}if(w.withdrawalVerified){
+ // The enrolled key just signed in, so a change signed by the new key applies at once.
+ const more=node('details'),summary=node('summary','Link a different Nostr account');
+ more.append(summary,node('p','Sign with the new account. It replaces this one for withdrawals right away.'),keyChangeChoices(id));c.append(more);
+}if((w.payouts||[]).some(p=>p.state!=='paid'&&p.state!=='failed'))c.append(btn('Check payment status',async()=>{try{await api('wallet/reconcile',{});await render('Earnings')}catch(e){N.textContent=e.message}},'secondary'));if(s.history.length)c.append(node('h3','Recent work'));const more=node('details');more.append(node('summary','Earlier work ('+Math.max(0,s.history.length-3)+')'));for(const [i,x] of s.history.entries()){const why={outside:'Outside the task area',boundary:'Location overlaps the edge of the task area',poor_fix:'Location was too imprecise',capture_time:'Capture time could not be verified',photo_uncertain:'Photo needs a second look',repeat:'Possible repeat photo',location_only:'Location verified',venue_and_photo:'Venue and photo verified'}[x.reviewReason];const row=node('p');row.append(node('span',({'campaign:caracas-50-v1':'Poster campaign','tester:venue-ten':'Venue test','demo:venue-one-v1':'Venue demonstration','room:posters-25':'Venue posters','leo:impressions':'First impressions video'})[x.mission]||(x.mission.startsWith('posted:')?'Posted task':x.mission)),' · ',node('span',x.state),' · '+x.amount+' sats');if(why)row.append(' · ',node('span',why));(i<3?c:more).append(row)}if(s.history.length>3)c.append(more);if(!s.history.length)c.append(node('small','Your work history will appear here.'));return c}
 // Only explicit local destinations may follow sign-in.
 function signInReturn(){
  if(location.hash!=='#signin')return null;
@@ -178,7 +223,7 @@ function recoveryForm(){
   }catch(e){N.textContent=e.message}
   finally{backup.value='';backup.disabled=false}
  };
- restore.append(summary,backupLabel,label,submit);
+ restore.append(summary,backupLabel,label,submit,stopChangeControls());
  return restore;
 }
 async function render(t=tab){
@@ -193,6 +238,7 @@ async function render(t=tab){
   H.textContent=needsEarningsSetup?'Set up your account':'Sign in with Nostr';
   const c=box(),panel=node('div',undefined,'profile-signer'),message=node('p');message.setAttribute('role','status')
   if(needsEarningsSetup)c.append(node('p','Sign in to view and withdraw your earnings.'));
+  if(auth.sessionReplaced)c.append(replacedNotice(auth.sessionReplaced));
   if(recoveryPending())c.append(recoveryUsedNotice('Account restored. Your recovery code is now used up. Sign in, then save a new recovery code or account backup.'));
   const existing=btn('Sign in with Nostr',()=>start({}));
   const local=btn('Continue on this device',()=>start({local:true}));
@@ -259,7 +305,7 @@ async function render(t=tab){
   how.href='#guide';
   c.append(seg,area,how);show('week')}
  // Earnings (and the withdraw form) must render even when the league query behind /api/me fails.
- if(t==='You'){const [me,w]=await Promise.all([api('me').catch(()=>null),s.earned?api('wallet/balance'):{available:0,payouts:[]}]);if(epoch!==id)return;let card;if(me)you(me,()=>{card=earnings(s,w,id)});else card=earnings(s,w,id);if(toEarnings)card.scrollIntoView({block:'start'});const c=box();c.append(node('h2','Account recovery'));if(recoveryPending())c.append(recoveryUsedNotice('Your old recovery code and backup file no longer work. Save a new one now.'));c.append(btn('Save a recovery code',async()=>{try{await api('session',{});const r=await api('recovery/save',{});recoverySaved();const code=node('code',r.code);code.style.overflowWrap='anywhere';c.append(node('p','Save this privately. It restores your earnings and replaces any previous code.'),code)}catch(e){N.textContent=e.message}},'secondary'));const backupBox=node('div');c.append(backupBox);void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved&&epoch===id)browserBackup(backupBox)}).catch(()=>{});c.append(recoveryForm())}
+ if(t==='You'){const [me,w]=await Promise.all([api('me').catch(()=>null),s.earned?api('wallet/balance'):{available:0,payouts:[]}]);if(epoch!==id)return;let card;if(me)you(me,()=>{card=earnings(s,w,id,auth.keyChange)});else card=earnings(s,w,id,auth.keyChange);if(toEarnings)card.scrollIntoView({block:'start'});const c=box();c.append(node('h2','Account recovery'));if(recoveryPending())c.append(recoveryUsedNotice('Your old recovery code and backup file no longer work. Save a new one now.'));c.append(btn('Save a recovery code',async()=>{try{await api('session',{});const r=await api('recovery/save',{});recoverySaved();const code=node('code',r.code);code.style.overflowWrap='anywhere';c.append(node('p','Save this privately. It restores your earnings and replaces any previous code.'),code)}catch(e){N.textContent=e.message}},'secondary'));const backupBox=node('div');c.append(backupBox);void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved&&epoch===id)browserBackup(backupBox)}).catch(()=>{});c.append(recoveryForm())}
  }catch(e){if(epoch===id){N.textContent=e.message;V.append(btn('Try again',()=>render(t)))}}
 }
 function route(){const t=location.hash.slice(1);render(t==='guide'?'Guide':t==='signin'?'Sign in with Nostr':t==='earnings'?'Earnings':t==='you'?'You':'League')}

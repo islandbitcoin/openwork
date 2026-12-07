@@ -37,19 +37,73 @@ export function configureSignOut(button,status){
   }
  }
 }
-export async function signIn(panel,status,done,{local=false,create=false,remoteOnly=false}={}){
- const api=async(path,body)=>{const r=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error('Sign-in failed.');return r.json()}
- async function authenticate(sign){await api('session',{});const req=await api('nostr/challenge',{});await api('nostr/login',{event:await sign(req)});await done()}
- try{
+const post=async(path,body)=>{const r=await fetch('/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error('Sign-in failed.');return r.json()}
+// A personal sign-in with an event signer, without any screen of its own.
+export async function authenticate(sign){await post('session',{});const req=await post('nostr/challenge',{});await post('nostr/login',{event:await sign(req)})}
+export async function signIn(panel,status,done,options={}){
+ try{await withSigner(panel,status,options,async sign=>{await authenticate(sign);await done()})}
+ catch{panel.replaceChildren();status.textContent='Sign-in failed or expired. Try again.'}
+}
+// A local date that the language switch formats again (language.js, data-local-day).
+export function localDay(ms){
+ const t=document.createElement('time');t.dateTime=new Date(ms).toISOString();t.setAttribute('data-local-day','')
+ t.textContent=new Intl.DateTimeFormat(document.documentElement.lang||'en',{year:'numeric',month:'long',day:'numeric'}).format(new Date(ms))
+ return t
+}
+// The enrolled key stops a waiting payout key change with its signature alone: no cookie,
+// no sign-in. Resolves to the number of changes stopped.
+export async function keepPayoutKey(panel,status,options){
+ return withSigner(panel,status,options,async sign=>{
+  const event=await sign({kind:27235,created_at:Math.floor(Date.now()/1000),tags:[['u',location.origin+'/api/payout-key/keep'],['method','POST']],content:''})
+  const r=await fetch('/api/payout-key/keep',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({event})})
+  const j=await r.json().catch(()=>({}))
+  if(!r.ok)throw Object.assign(Error(typeof j.error==='string'?j.error:'Invalid or expired signature.'),{status:r.status})
+  return j.stopped
+ })
+}
+// "Stop a change": the enrolled key signs on this device or in a Nostr signer.
+export function stopChangeControls(){
+ const wrap=document.createElement('div'),panel=document.createElement('div'),status=document.createElement('p'),choices=document.createElement('div')
+ const make=(label,cls)=>{const b=document.createElement('button');b.type='button';b.className=cls;b.textContent=label;return b}
+ const open=make('Stop a change','action secondary'),local=make('Confirm on this device','action secondary'),remote=make('Use a Nostr signer','action secondary')
+ status.setAttribute('role','status');panel.className='profile-signer';choices.hidden=true;local.hidden=true
+ choices.append(local,remote);wrap.append(open,choices,panel,status)
+ open.onclick=async()=>{
+  open.hidden=true;choices.hidden=false
+  try{const {localSigner}=await import('./local-account.js');local.hidden=!await localSigner()}catch{}
+ }
+ const run=options=>async()=>{
+  local.disabled=remote.disabled=true;status.textContent=''
+  try{
+   const stopped=await keepPayoutKey(panel,status,options)
+   panel.replaceChildren()
+   status.textContent=stopped>0?'Stopped. The account linked to your earnings stays the same.':'No change was waiting for this account.'
+  }catch(e){panel.replaceChildren();status.textContent=e.status?e.message:'Invalid or expired signature.'}
+  finally{local.disabled=remote.disabled=false}
+ }
+ local.onclick=run({local:true});remote.onclick=run({})
+ return wrap
+}
+// Shown in a browser whose cookie a recovery restore replaced (status sessionReplaced).
+export function replacedNotice({at}){
+ const box=document.createElement('div'),p=document.createElement('p')
+ p.setAttribute('role','status')
+ p.append('This browser was signed out on ',localDay(at),' because a recovery code was used. If that was not you, sign with the Nostr account linked to your earnings to stop any change.')
+ box.append(p,stopChangeControls())
+ return box
+}
+// The signer choice shared by sign-in, the payout key change and its stop:
+// this device's key, a browser extension (NIP-07), or a remote signer by QR or Primal link.
+// use(sign) runs while the signer is connected; its result is returned and its errors thrown.
+export async function withSigner(panel,status,{local=false,create=false,remoteOnly=false}={},use){
   if(local){
    const {localSigner}=await import('./local-account.js')
    const signer=await localSigner({create})
    if(!signer)throw Error('No saved account on this device.')
-   await authenticate(signer.sign)
-   return
+   return use(signer.sign)
   }
   status.textContent='Approve the request in your Nostr signer.'
-  if(!remoteOnly&&window.nostr?.signEvent){await authenticate(e=>window.nostr.signEvent(e));return}
+  if(!remoteOnly&&window.nostr?.signEvent)return use(e=>window.nostr.signEvent(e))
   const {connect}=await import('./vendor/primal/primal.js'),{renderQR}=await import('./market-qr.js'),{uri,start}=connect()
   const link=document.createElement('a'),qr=document.createElement('canvas')
   link.className='action';link.href=uri.replace(/^nostrconnect:/,'primalconnect:');link.textContent='Open Primal'
@@ -73,7 +127,6 @@ export async function signIn(panel,status,done,{local=false,create=false,remoteO
   const remote=await waiting
   let timeout
   try{
-   await authenticate(e=>Promise.race([remote.signEvent(e),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Signature expired.')),115000)})]))
+   return await use(e=>Promise.race([remote.signEvent(e),new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Signature expired.')),115000)})]))
   }finally{clearTimeout(timeout);await remote.close()}
- }catch{panel.replaceChildren();status.textContent='Sign-in failed or expired. Try again.'}
 }

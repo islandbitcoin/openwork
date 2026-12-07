@@ -62,3 +62,52 @@ test('the withdrawal key confirmation switches in both languages',()=>{
   ['Sign again with the Nostr account linked to your earnings.','Vuelve a firmar con la cuenta de Nostr vinculada a tus ganancias.']
  ]){assert.equal(translate(en,'es'),es);assert.equal(translate(es,'en'),en)}
 })
+
+// Design test 26: every string of the payout key change screens switches both ways.
+const keyChangePairs=[
+ ['Lost access to this Nostr account?','¿Perdiste el acceso a esta cuenta de Nostr?'],
+ ['You can link a new Nostr account. It can withdraw after 14 days. Until then, the account linked now can stop the change.','Puedes vincular una cuenta de Nostr nueva. Podrá retirar después de 14 días. Mientras tanto, la cuenta vinculada ahora puede detener el cambio.'],
+ ['Create a new account on this device','Crear una cuenta nueva en este dispositivo'],
+ ['Use the account on this device','Usar la cuenta de este dispositivo'],
+ ['A new Nostr account is waiting to be linked to your earnings. It can withdraw from','Una cuenta de Nostr nueva está esperando para vincularse a tus ganancias. Podrá retirar desde el'],
+ ['Until then, only the account linked now can withdraw. If you did not ask for this, sign in with that account to stop it.','Hasta entonces, solo la cuenta vinculada ahora puede retirar. Si no pediste este cambio, inicia sesión con esa cuenta para detenerlo.'],
+ ['New account:','Cuenta nueva:'],
+ ['Your earnings are linked to a new Nostr account since','Tus ganancias están vinculadas a una cuenta de Nostr nueva desde el'],
+ ['The change was stopped on','El cambio se detuvo el'],
+ ['because the account linked to your earnings signed in.','porque la cuenta vinculada a tus ganancias inició sesión.'],
+ ['OpenWork stopped this change on','OpenWork detuvo este cambio el'],
+ ['You can ask again from','Puedes pedirlo de nuevo desde el'],
+ ['Link a different Nostr account','Vincular otra cuenta de Nostr'],
+ ['Sign with the new account. It replaces this one for withdrawals right away.','Firma con la cuenta nueva. Reemplazará a esta para los retiros de inmediato.'],
+ ['Done. Withdrawals now use the new account.','Listo. Los retiros ahora usan la cuenta nueva.'],
+ ['No Nostr account is linked to your earnings yet. Sign in to link one.','Todavía no hay una cuenta de Nostr vinculada a tus ganancias. Inicia sesión para vincular una.'],
+ ['Invalid or expired signature.','La firma no es válida o expiró.'],
+ ['This account is already linked to your earnings.','Esta cuenta ya está vinculada a tus ganancias.'],
+ ['A change is already waiting.','Ya hay un cambio en espera.'],
+ ['A change was stopped recently.','Un cambio se detuvo hace poco.'],
+ ['This browser was signed out on','Este navegador se desconectó el'],
+ ['because a recovery code was used. If that was not you, sign with the Nostr account linked to your earnings to stop any change.','porque se usó un código de recuperación. Si no fuiste tú, firma con la cuenta de Nostr vinculada a tus ganancias para detener cualquier cambio.'],
+ ['Stop a change','Detener un cambio'],
+ ['Stopped. The account linked to your earnings stays the same.','Detenido. La cuenta vinculada a tus ganancias no cambia.'],
+ ['No change was waiting for this account.','No había ningún cambio en espera para esta cuenta.'],
+ ['Sign in with the admin Nostr account to stop a change.','Inicia sesión con la cuenta de Nostr de administración para detener un cambio.'],
+ ['This change is no longer waiting.','Este cambio ya no está en espera.']
+]
+
+test('every payout key change string switches in both languages and is the one the screens use',async()=>{
+ const screens=['app.js','account.js','job-admin.js'].map(f=>readFileSync(new URL('../public/'+f,import.meta.url),'utf8')).join('\n')
+ const {KEY_CHANGE_ERRORS}=await import('../src/payout-key.js')
+ const server=Object.values(KEY_CHANGE_ERRORS)
+ for(const [en,es] of keyChangePairs){
+  assert.equal(translate(en,'es'),es,en);assert.equal(translate(es,'en'),en,es)
+  // A fragment around a date keeps its spaces in the page; the language switch trims them.
+  assert.equal(translate(' '+en+' ','es'),' '+es+' ')
+  assert.ok(screens.includes(en)||server.includes(en),'not used by any screen: '+en)
+  assert.doesNotMatch(en+es,/crypto|—/i)
+ }
+ // Every server error but the dated one is shown as sent; the dated one is rebuilt from its parts.
+ for(const message of server){
+  if(message.includes('{date}')){assert.ok(message.startsWith('A change was stopped recently. You can ask again from '));continue}
+  assert.notEqual(translate(message,'es'),message,message)
+ }
+})
