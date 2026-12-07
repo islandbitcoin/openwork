@@ -283,9 +283,12 @@ test('an enrolled payout key cannot be changed by any code path or by a direct U
  assert.equal(await f.login(cookie,f.admin,'task-map/'),200)
  assert.equal(await f.login(cookie,f.campaign,'caracas/reviewer-'),200)
  await f.call('nostr/logout',cookie,{})
+ // A recovery code on an enrolled worker needs a fresh sign-in with the enrolled key first.
+ assert.equal(await f.login(cookie,owner),200)
  const restored=(await f.restore(await f.saveCode(cookie))).cookie
- assert.equal(await f.login(restored,other),200)
+ assert.equal(await f.login(restored,owner),200)
  assert.match(await f.saveCode(restored),/^[a-f0-9]{64}$/)
+ assert.equal(await f.login(restored,other),200)
  assert.equal(payoutKey(f,id),enrolled)
  // Direct writes.
  assert.throws(()=>f.db.prepare('UPDATE workers SET payout_pubkey=? WHERE id=?').run(f.hex(other),id),/payout key already enrolled/)

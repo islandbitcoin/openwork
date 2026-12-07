@@ -465,3 +465,36 @@ test('while paid work is paused the front passes the four key change routes',asy
  }
  assert.equal((await front.fetch(new Request('https://brain.openwork.works/api/payout-key/other',{method:'POST'}),env)).status,503)
 })
+
+test('a recovery code on an enrolled worker needs the enrolled key signed in the last five minutes',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),check=frozen(f)
+ const save=async c=>{const r=await f.call('recovery/save',c,{});return {status:r.status,body:await r.json()}}
+ const hashOf=()=>f.db.prepare('SELECT recovery_hash FROM workers WHERE id=?').get(id).recovery_hash
+ const refused={status:403,body:{error:'Sign again with the Nostr account linked to your earnings.'}}
+ await f.call('nostr/logout',cookie,{})
+ assert.deepEqual(await save(cookie),refused)
+ assert.equal(await f.login(cookie,f.key()),200);assert.deepEqual(await save(cookie),refused)
+ assert.equal(await f.login(cookie,owner),200);ageGrant(f,id,6*60000);assert.deepEqual(await save(cookie),refused)
+ assert.equal(hashOf(),null)
+ assert.equal(await f.login(cookie,owner),200)
+ const ok=await save(cookie);assert.equal(ok.status,200);assert.match(ok.body.code,/^[a-f0-9]{64}$/)
+ assert.notEqual(hashOf(),null)
+ // A worker with no enrolled key still gets a code from the cookie alone.
+ const plain=await f.session();const r=await save(plain);assert.equal(r.status,200);assert.match(r.body.code,/^[a-f0-9]{64}$/)
+ check()
+})
+
+test('the balance and pay checks complete a change that matured after the new key signed in',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),next=f.key(),check=frozen(f)
+ // Due two seconds from now by the DB clock; the new key signs in while it still waits.
+ askRaw(f,id,f.hex(next),WAIT-2000)
+ assert.equal(await f.login(cookie,next),200)
+ assert.equal(latest(f,id).state,'waiting')
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ await new Promise(r=>setTimeout(r,3100))
+ // No status call, no sign-in, no cron: the pay check alone settles it.
+ assert.equal(await withdraw(f,cookie),400)
+ assert.equal(latest(f,id).state,'done');assert.equal(payoutKey(f,id),f.hex(next))
+ assert.equal(await verified(f,cookie),true)
+ check()
+})

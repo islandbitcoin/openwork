@@ -158,6 +158,11 @@ export default {async scheduled(event,env,ctx){
  if(p==='/api/status'&&method==='GET')return json(await state(db,await user(req,db)));
  if(p==='/api/recovery/save'&&method==='POST'){
   const id=await user(req,db);if(!id)fail(401,'Start a session first.');
+  // A code restores the account in another browser and signs this one out. On an
+  // enrolled account a copied cookie could use that to hide a waiting key change
+  // from the owner's browser, so minting one needs the enrolled key signed in the
+  // last five minutes, as a withdrawal does. Unenrolled workers keep the cookie rule.
+  if(await db.prepare('SELECT 1 FROM workers WHERE id=? AND payout_pubkey IS NOT NULL').bind(id).first()&&!await hasRecentPayoutSignIn(db,id))fail(403,PAYOUT_KEY_REQUIRED);
   const code=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');
   await db.prepare('UPDATE workers SET recovery_hash=? WHERE id=?').bind(await hash(code),id).run();
   return json({code})
