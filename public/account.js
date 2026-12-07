@@ -61,16 +61,40 @@ export async function keepPayoutKey(panel,status,options){
   return j.stopped
  })
 }
-// "Stop a change": the enrolled key signs on this device or in a Nostr signer.
-export function stopChangeControls(){
+// The short npub form the server shows (src/payout-key.js shortNpub), from 64 hex characters.
+const CHARSET='qpzry9x8gf2tvdw0s3jn54khce6mua7l',GEN=[0x3b6a57b2,0x26508e6d,0x1ea119fa,0x3d4233dd,0x2a1462b3]
+export function shortNpub(hex){
+ const words=[];let acc=0,bits=0
+ for(const h of hex.match(/../g)){acc=((acc<<8)|parseInt(h,16))&0xffff;bits+=8;while(bits>=5){bits-=5;words.push((acc>>bits)&31)}}
+ if(bits)words.push((acc<<(5-bits))&31)
+ let chk=1
+ for(const v of [3,3,3,3,0,14,16,21,2,...words,0,0,0,0,0,0]){const top=chk>>>25;chk=((chk&0x1ffffff)<<5)^v;for(let i=0;i<5;i++)if((top>>>i)&1)chk^=GEN[i]}
+ chk^=1
+ const npub='npub1'+[...words,...[0,1,2,3,4,5].map(i=>(chk>>>(5*(5-i)))&31)].map(x=>CHARSET[x]).join('')
+ return npub.slice(0,12)+'…'+npub.slice(-6)
+}
+// This device's key, short form, or null; signing an unsent empty event asks nothing of the person.
+async function localShortKey(){
+ const {localSigner}=await import('./local-account.js'),saved=await localSigner()
+ if(!saved)return null
+ return shortNpub((await saved.sign({kind:27235,created_at:Math.floor(Date.now()/1000),tags:[],content:''})).pubkey)
+}
+// "Stop a change": the enrolled key signs on this device or in a Nostr signer. With `linked`
+// (the account linked now, short form) it names that account and offers this device only
+// when this device holds that account.
+export function stopChangeControls({linked}={}){
  const wrap=document.createElement('div'),panel=document.createElement('div'),status=document.createElement('p'),choices=document.createElement('div')
  const make=(label,cls)=>{const b=document.createElement('button');b.type='button';b.className=cls;b.textContent=label;return b}
  const open=make('Stop a change','action secondary'),local=make('Confirm on this device','action secondary'),remote=make('Use a Nostr signer','action secondary')
  status.setAttribute('role','status');panel.className='profile-signer';choices.hidden=true;local.hidden=true
+ if(linked){const who=document.createElement('p'),code=document.createElement('code');code.textContent=linked;who.append('To stop it, sign with this account: ',code);choices.append(who)}
  choices.append(local,remote);wrap.append(open,choices,panel,status)
  open.onclick=async()=>{
   open.hidden=true;choices.hidden=false
-  try{const {localSigner}=await import('./local-account.js');local.hidden=!await localSigner()}catch{}
+  try{
+   if(linked){const mine=await localShortKey();local.hidden=mine!==linked}
+   else{const {localSigner}=await import('./local-account.js');local.hidden=!await localSigner()}
+  }catch{}
  }
  const run=options=>async()=>{
   local.disabled=remote.disabled=true;status.textContent=''

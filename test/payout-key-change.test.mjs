@@ -662,3 +662,9 @@ test('the balance says whether an enrolled key exists, so the screen offers "Los
  const w=await(await f.call('wallet/balance',m)).json()
  assert.equal(w.payoutKeyLinked,false);assert.equal(w.withdrawalVerified,false)
 })
+
+test('the screen\'s short npub matches the server\'s, so the stop offers this device only for the account linked now',async()=>{
+ const {shortNpub:client}=await import('../public/account.js'),{shortNpub:server}=await import('../src/payout-key.js')
+ const f=await recoveryFixture()
+ for(const hex of ['0'.repeat(64),'f'.repeat(64),...Array.from({length:20},()=>f.hex(f.key()))])assert.equal(client(hex),server(hex),hex)
+})

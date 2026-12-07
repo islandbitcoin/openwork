@@ -1,4 +1,4 @@
-import {account,authenticate,configureSignOut,localDay,replacedNotice,signIn,stopChangeControls,withSigner} from './account.js';
+import {account,configureSignOut,localDay,replacedNotice,signIn,stopChangeControls,withSigner} from './account.js';
 import {setupLanguage} from './language.js';
 import {withdrawForm} from './withdraw.js';
 const $=s=>document.querySelector(s),V=$('#view'),N=$('#notice'),H=$('#heading');let closeCamera=()=>{};let tab='League',epoch=0;
@@ -83,11 +83,12 @@ function browserBackup(panel) {
    const signer=await localSigner();
    if(!signer)throw Error('This device has no OpenWork account key.');
    const secret=await signer.backup();
-   // An enrolled account needs a fresh sign-in with its key to save a code. This device
-   // holds a key, so sign in with it once without asking and try again.
+   // An enrolled account needs its key to sign the save challenge. This device holds a key,
+   // so it signs that challenge without asking; the browser's sign-in is not touched. If the
+   // enrolled key is another one, the server refuses and says so.
    let code;
    try{({code}=await api('recovery/save',{}))}
-   catch(e){if(e.status!==403)throw e;await authenticate(signer.sign);({code}=await api('recovery/save',{}))}
+   catch(e){if(e.status!==403)throw e;({code}=await api('recovery/save',{event:await signer.sign(await api('recovery/challenge',{}))}))}
    recoverySaved();
    const data=new Blob([JSON.stringify({version:1,secret,code})],{type:'application/json'});
    const path=URL.createObjectURL(data);
@@ -111,7 +112,7 @@ function keyChangeNotice(change){
   line('New account: ',node('code',change.newKey));
   // The stop is the cookieless keep event signed by the account linked now, never a sign-in:
   // another holder of this cookie could keep replacing the one sign-in challenge per worker.
-  box.append(stopChangeControls());
+  box.append(stopChangeControls({linked:change.linkedKey}));
  }else if(change.state==='done')line('Your earnings are linked to a new Nostr account since ',localDay(change.endedAt),'.');
  else if(change.state==='cancelled')line('The change was stopped on ',localDay(change.endedAt),' because the account linked to your earnings signed in.');
  else if(change.state==='stopped')line('OpenWork stopped this change on ',localDay(change.endedAt),'.');
@@ -145,33 +146,38 @@ function keyChangeChoices(id){
 // valid `old`; without one it records a 14-day wait.
 function linkDifferentChoices(id){
  const wrap=node('div'),choices=node('div'),confirm=node('div'),panel=node('div',undefined,'profile-signer'),oldPanel=node('div',undefined,'profile-signer'),status=node('p');
- status.setAttribute('role','status');confirm.hidden=true;let pick=null;
- const choose=(label,options)=>btn(label,()=>{confirm.hidden=true;const p=pick;pick=null;p?.(options)},'secondary');
+ status.setAttribute('role','status');confirm.hidden=true;let pick=null,drop=null,attempt=0;
+ const choose=(label,options)=>btn(label,()=>{confirm.hidden=true;const p=pick;pick=drop=null;p?.(options)},'secondary');
  const oldLocal=choose('Confirm on this device',{local:true});
  confirm.append(node('p','Next, sign with the account linked to your earnings to confirm.'),oldLocal,choose('Use a Nostr signer',{}));
- const oldSigner=()=>new Promise(resolve=>{pick=resolve;confirm.hidden=false;void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{oldLocal.hidden=!saved}).catch(()=>{oldLocal.hidden=true})});
+ // Backing out of either signer drops this attempt and offers the start again, without a reload.
+ // A late answer from a dropped attempt is ignored and posts nothing.
+ const cancel=btn('Cancel',()=>{attempt++;const d=drop;pick=drop=null;confirm.hidden=true;cancel.hidden=true;panel.replaceChildren();oldPanel.replaceChildren();status.textContent='';for(const b of choices.children)b.disabled=false;d?.(Object.assign(Error('Cancelled.'),{cancelled:true}))},'secondary');cancel.hidden=true;
+ const oldSigner=()=>new Promise((resolve,reject)=>{pick=resolve;drop=reject;confirm.hidden=false;void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{oldLocal.hidden=!saved}).catch(()=>{oldLocal.hidden=true})});
  const run=(label,options)=>btn(label,async()=>{
-  for(const b of choices.children)b.disabled=true;status.textContent='';
+  const mine=++attempt,live=()=>{if(mine!==attempt)throw Object.assign(Error('Cancelled.'),{cancelled:true})};
+  for(const b of choices.children)b.disabled=true;status.textContent='';cancel.hidden=false;
   try{
    const result=await withSigner(panel,status,options,async(signNew,newKey)=>{
-    const key=await newKey(),oldOptions=await oldSigner();
-    const template=await api('payout-key/challenge',{});
-    const old=await withSigner(oldPanel,status,oldOptions,signOld=>signOld({...template,tags:[...template.tags,['p',key]]}));
-    const event=await signNew(template);
+    const key=await newKey();live();const oldOptions=await oldSigner();live();
+    const template=await api('payout-key/challenge',{});live();
+    const old=await withSigner(oldPanel,status,oldOptions,signOld=>signOld({...template,tags:[...template.tags,['p',key]]}));live();
+    const event=await signNew(template);live();
     return api('payout-key/change',{event,old});
    });
-   panel.replaceChildren();oldPanel.replaceChildren();status.textContent='';
+   cancel.hidden=true;panel.replaceChildren();oldPanel.replaceChildren();status.textContent='';
    if(epoch===id)await render('Earnings');
    if(result.state==='done'&&epoch===id)N.textContent='Done. Withdrawals now use the new account.';
   }catch(e){
-   panel.replaceChildren();oldPanel.replaceChildren();confirm.hidden=true;pick=null;status.replaceChildren();
+   if(e.cancelled||mine!==attempt)return;
+   cancel.hidden=true;panel.replaceChildren();oldPanel.replaceChildren();confirm.hidden=true;pick=drop=null;status.replaceChildren();
    if(e.status===429&&e.data?.askAgain)status.append('A change was stopped recently. ','You can ask again from ',localDay(e.data.askAgain),'.');
    else status.textContent=e.status?e.message:'Invalid or expired signature.';
-  }finally{for(const b of choices.children)b.disabled=false}
+  }finally{if(mine===attempt)for(const b of choices.children)b.disabled=false}
  });
  const local=run('Create a new account on this device',{local:true,create:true}),remote=run('Use a Nostr signer',{});
  void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved)local.textContent='Use the account on this device'}).catch(()=>{});
- choices.append(local,remote);wrap.append(choices,panel,confirm,oldPanel,status);return wrap;
+ choices.append(local,remote);wrap.append(choices,panel,confirm,oldPanel,cancel,status);return wrap;
 }
 // Earnings: balance, withdrawal, payouts and work history, shown on You.
 function earnings(s,w,id,change){const c=box();c.id='earnings';c.append(node('span','EARNINGS','eyebrow'));c.append(node('h2',w.available+' sats available'),node('p',s.pending+' submissions awaiting review.'));if(change)c.append(keyChangeNotice(change));for(const pay of w.payouts||[])c.append(node('p',pay.amount+' sats · '+pay.state));if(w.available>0&&!w.withdrawalVerified){
@@ -188,7 +194,8 @@ function earnings(s,w,id,change){const c=box();c.id='earnings';c.append(node('sp
  },cls);
  c.append(node('h3','Confirm your account to withdraw'),node('p','Sign with the Nostr account linked to your earnings. The first account you confirm becomes the only one that can withdraw them.'),verify('Confirm on this device',true),verify('Use a Nostr signer',false,'secondary'),panel,status);
  // Lost the enrolled key: a new one asks, and waits 14 days unless the enrolled key or an admin stops it.
- if(change?.state!=='waiting'&&!(change?.askAgain>Date.now()))c.append(node('h3','Lost access to this Nostr account?'),node('p','You can link a new Nostr account. It can withdraw after 14 days. Until then, the account linked now can stop the change.'),keyChangeChoices(id));
+ // Only for a worker with an enrolled key (balance payoutKeyLinked): with none, the sign-in above enrolls.
+ if(w.payoutKeyLinked===true&&change?.state!=='waiting'&&!(change?.askAgain>Date.now()))c.append(node('h3','Lost access to this Nostr account?'),node('p','You can link a new Nostr account. It can withdraw after 14 days. Until then, the account linked now can stop the change.'),keyChangeChoices(id));
 }if(w.available>0&&w.withdrawalVerified){const part=w.withdrawable||w.available;if(part<w.available)c.append(node('p','Withdraw up to '+part+' sats at a time. The rest stays available.'));closeCamera=withdrawForm(c,part,async(invoice,amount)=>{try{await api('wallet/pay',{invoice,amount})}catch(e){if(e.message==='Sign again with the Nostr account linked to your earnings.'&&epoch===id){await render('Earnings');N.textContent=e.message;return}throw e}if(epoch===id)await render('Earnings')},w.amountlessSupported===true)}if(w.withdrawalVerified){
  // The enrolled key just signed in, so a change signed by the new key applies at once.
  const more=node('details'),summary=node('summary','Link a different Nostr account');
@@ -342,7 +349,12 @@ async function render(t=tab){
   how.href='#guide';
   c.append(seg,area,how);show('week')}
  // Earnings (and the withdraw form) must render even when the league query behind /api/me fails.
- if(t==='You'){const [me,w]=await Promise.all([api('me').catch(()=>null),s.earned?api('wallet/balance'):{available:0,payouts:[]}]);if(epoch!==id)return;let card;if(me)you(me,()=>{card=earnings(s,w,id,auth.keyChange)});else card=earnings(s,w,id,auth.keyChange);if(toEarnings)card.scrollIntoView({block:'start'});const c=box();c.append(node('h2','Account recovery'));if(recoveryPending())c.append(recoveryUsedNotice('Your old recovery code and backup file no longer work. Save a new one now.'));c.append(btn('Save a recovery code',async()=>{try{await api('session',{});const r=await api('recovery/save',{});recoverySaved();const code=node('code',r.code);code.style.overflowWrap='anywhere';c.append(node('p','Save this privately. It restores your earnings and replaces any previous code.'),code)}catch(e){N.textContent=e.message}},'secondary'));const backupBox=node('div');c.append(backupBox);void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved&&epoch===id)browserBackup(backupBox)}).catch(()=>{});c.append(recoveryForm())}
+ if(t==='You'){const [me,w]=await Promise.all([api('me').catch(()=>null),s.earned?api('wallet/balance'):{available:0,payouts:[]}]);if(epoch!==id)return;let card;if(me)you(me,()=>{card=earnings(s,w,id,auth.keyChange)});else card=earnings(s,w,id,auth.keyChange);if(toEarnings)card.scrollIntoView({block:'start'});const c=box();c.append(node('h2','Account recovery'));if(recoveryPending())c.append(recoveryUsedNotice('Your old recovery code and backup file no longer work. Save a new one now.'));const shown=r=>{recoverySaved();const code=node('code',r.code);code.style.overflowWrap='anywhere';c.append(node('p','Save this privately. It restores your earnings and replaces any previous code.'),code)};
+  // An enrolled account: the account linked to the earnings signs the save challenge, on this device or in a signer.
+  const savePanel=node('div',undefined,'profile-signer'),saveStatus=node('p'),saveWith=node('div');saveStatus.setAttribute('role','status');saveWith.hidden=true;
+  const signedSave=(label,options)=>btn(label,async()=>{saveWith.hidden=true;try{shown(await withSigner(savePanel,saveStatus,options,async sign=>api('recovery/save',{event:await sign(await api('recovery/challenge',{}))})));savePanel.replaceChildren();saveStatus.textContent=''}catch(e){savePanel.replaceChildren();saveStatus.textContent=e.status?e.message:'Invalid or expired signature.';saveWith.hidden=false}},'secondary');
+  saveWith.append(signedSave('Confirm on this device',{local:true}),signedSave('Use a Nostr signer',{}));
+  c.append(btn('Save a recovery code',async()=>{try{await api('session',{});shown(await api('recovery/save',{}))}catch(e){if(e.status===403){saveStatus.textContent=e.message;saveWith.hidden=false}else N.textContent=e.message}},'secondary'),saveWith,savePanel,saveStatus);const backupBox=node('div');c.append(backupBox);void import('./local-account.js').then(m=>m.localSigner()).then(saved=>{if(saved&&epoch===id)browserBackup(backupBox)}).catch(()=>{});c.append(recoveryForm())}
  }catch(e){if(epoch===id){N.textContent=e.message;V.append(btn('Try again',()=>render(t)))}}
 }
 function route(){const t=location.hash.slice(1);render(t==='guide'?'Guide':t==='signin'?'Sign in with Nostr':t==='earnings'?'Earnings':t==='you'?'You':'League')}
