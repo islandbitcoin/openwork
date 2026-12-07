@@ -39,12 +39,25 @@ export async function reviewerLogin({db,id,npub,scope,op,req,now,fail,body,json,
  const {event:e}=await body(req,4096)
  if(personal){key=e?.pubkey;if(typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key))fail(403,'Invalid Nostr signature.')}
  const row=await db.prepare(`SELECT nonce,deadline FROM ${table} WHERE worker=?`).bind(id).first()
- if(!row?.nonce||row.deadline<=now||e?.kind!==27235||!Number.isSafeInteger(e.created_at)||Math.abs(now/1000-e.created_at)>120||e.pubkey!==key||e.content!==''||JSON.stringify(e.tags)!==JSON.stringify([['u',url],['method','POST'],['challenge',row.nonce]]))fail(403,'Invalid or expired reviewer sign-in.')
- const digest=await hash(JSON.stringify([0,key,e.created_at,e.kind,e.tags,'']))
- let ok=false;try{ok=e.id===digest&&/^[0-9a-f]{128}$/.test(e.sig)&&schnorr.verify(BufferFree(e.sig),BufferFree(digest),BufferFree(key))}catch{}
- if(!ok)fail(403,'Signature does not match the reviewer.')
+ if(!row?.nonce||row.deadline<=now||!nostrEventShape({e,url,challenge:row.nonce,now,key}))fail(403,'Invalid or expired reviewer sign-in.')
+ if(!await nostrSignatureValid(e,hash))fail(403,'Signature does not match the reviewer.')
  const r=await db.prepare(`UPDATE ${table} SET nonce=NULL,pubkey=?,until_ms=? WHERE worker=? AND nonce=? AND deadline>?`).bind(key,now+SIGN_IN_GRANT_MS,id,row.nonce,Date.now()).run()
  if(!r.meta.changes)fail(403,'Sign-in expired. Try again.')
  return json(personal?{signedIn:true}:{reviewer:true})
 }
+// A NIP-98 style event (kind 27235) for one POST to `url`, signed within 120 s of
+// the Worker clock, with no content and exactly the tags [u, method] plus, when a
+// challenge is given, [challenge]. `key`, when given, is the only signer accepted.
+export function nostrEventShape({e,url,challenge,now,key}){
+ const tags=[['u',url],['method','POST'],...(challenge===undefined?[]:[['challenge',challenge]])]
+ return e?.kind===27235&&Number.isSafeInteger(e.created_at)&&Math.abs(now/1000-e.created_at)<=120
+  &&typeof e.pubkey==='string'&&/^[0-9a-f]{64}$/.test(e.pubkey)&&(key===undefined||e.pubkey===key)
+  &&e.content===''&&JSON.stringify(e.tags)===JSON.stringify(tags)
+}
+// The event id is the hash of its serialization and the Schnorr signature is the signer's.
+export async function nostrSignatureValid(e,hash){
+ const digest=await hash(JSON.stringify([0,e.pubkey,e.created_at,e.kind,e.tags,'']))
+ try{return e.id===digest&&typeof e.sig==='string'&&/^[0-9a-f]{128}$/.test(e.sig)&&schnorr.verify(BufferFree(e.sig),BufferFree(digest),BufferFree(e.pubkey))}catch{return false}
+}
+export async function verifyNostrEvent({e,url,challenge,now,hash,key}){return nostrEventShape({e,url,challenge,now,key})&&await nostrSignatureValid(e,hash)}
 function BufferFree(s){return Uint8Array.from(s.match(/../g),x=>parseInt(x,16))}

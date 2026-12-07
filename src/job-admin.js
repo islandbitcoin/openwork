@@ -1,6 +1,7 @@
 import {testimonialTracking} from './impression-tracking.js';
 import {fundingState} from './campaign-pay.js';
 import {rewardSettlements} from './reward-settlements.js';
+import {keyChangesAdmin} from './payout-key.js';
 
 const jobId = /^(?:caracas-posters|first-impressions|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const statuses = ['all','open','in_progress','in_review','completed','awaiting_funding','needs_review','removed'];
@@ -114,7 +115,7 @@ export async function jobAdmin(env, params, fail) {
   if (!job) fail(404,'Job unavailable.');
   return id==='first-impressions'?{job,testimonialTracking:await testimonialTracking(db)}:{job};
  }
- const [[metrics, list], tracking, earningsSetup] = await Promise.all([db.batch([
+ const [[metrics, list], tracking, earningsSetup, keyChanges] = await Promise.all([db.batch([
   db.prepare(catalog + `SELECT COUNT(*) AS jobs,COALESCE(SUM(state='open'),0) AS open,
    COALESCE(SUM(state='in_progress'),0) AS inProgress,COALESCE(SUM(state='completed'),0) AS completed,
    (SELECT COUNT(*) FROM market_tasks WHERE state='draft') AS drafts,
@@ -124,8 +125,8 @@ export async function jobAdmin(env, params, fail) {
    COALESCE(SUM(${matches}),0) AS filteredCount FROM report`).bind(...common,filter,filter,filter,filter),
   db.prepare(catalog + `SELECT * FROM report WHERE ${matches}
    ORDER BY date DESC,id LIMIT ? OFFSET ?`).bind(...common,filter,filter,filter,filter,pageSize,(page-1)*pageSize)
- ]),testimonialTracking(db),earningsSetupProgress(db)]);
- return {summary:metrics.results[0],jobs:list.results,filter,page,pageSize,testimonialTracking:tracking,earningsSetup};
+ ]),testimonialTracking(db),earningsSetupProgress(db),keyChangesAdmin(db)]);
+ return {summary:metrics.results[0],jobs:list.results,filter,page,pageSize,testimonialTracking:tracking,earningsSetup,keyChanges};
 }
 
 // Keep the hold, evidence and any active work intact. INSERT..SELECT and the

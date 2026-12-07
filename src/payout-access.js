@@ -7,8 +7,22 @@
 export const PAYOUT_SIGN_IN_MS = 5 * 60000
 export const SIGN_IN_GRANT_MS = 8 * 3600000
 
+// A key change request (migration 0055) that has waited its 14 days completes
+// here, by the database clock, so the key checked below is the current one.
+// Without `worker` it settles every matured request (the cron).
+export async function settleKeyChanges(db, worker) {
+  const matured = "state='waiting' AND due_ms<=unixepoch()*1000"
+  const q = worker
+    ? db.prepare(`UPDATE payout_key_changes SET state='done',ended_ms=unixepoch()*1000 WHERE worker=? AND ${matured}`).bind(worker)
+    : db.prepare(`UPDATE payout_key_changes SET state='done',ended_ms=unixepoch()*1000 WHERE ${matured}`)
+  return (await q.run()).meta.changes
+}
+
+// Settles the worker's matured key change first (documented above), so every
+// balance and pay check sees the key the database says is current.
 export async function hasRecentPayoutSignIn(db, worker, now = Date.now()) {
   if (!worker) return false
+  await settleKeyChanges(db, worker)
   return !!await db.prepare(`
     SELECT 1 FROM workers w JOIN nostr_login n ON n.worker=w.id
     WHERE w.id=? AND w.payout_pubkey IS NOT NULL AND n.pubkey=w.payout_pubkey AND n.until_ms>?

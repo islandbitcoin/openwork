@@ -19,7 +19,8 @@ const dump=(db,sql)=>JSON.stringify(db.prepare(sql).all(),(k,v)=>hex(v))
 // procedure may change any of them.
 function ledger(db){
  const names=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND (name GLOB 'wallet_*' OR name='submissions') ORDER BY name").all().map(r=>r.name)
- const out={available:dump(db,'SELECT worker,sats FROM wallet_available ORDER BY worker'),total:db.prepare('SELECT sum(sats) AS n FROM wallet_available').get().n}
+ // New sessions add zero rows to the view; any balance that moves shows here.
+ const out={available:dump(db,'SELECT worker,sats FROM wallet_available WHERE sats!=0 ORDER BY worker'),total:db.prepare('SELECT sum(sats) AS n FROM wallet_available').get().n}
  for(const name of names)out[name]=dump(db,'SELECT * FROM '+name+' ORDER BY 1')
  return out
 }
@@ -169,4 +170,298 @@ test('migration 0055 changes no existing row, keeps the guard name and fails on 
  assert.throws(()=>db.prepare("UPDATE workers SET payout_pubkey=? WHERE id='a'").run(k('9')),/payout key already enrolled/)
  assert.throws(()=>run('0055.sql'),/already exists/)
  assert.deepEqual(all(),before)
+})
+
+// ---- Routes (src/payout-key.js through the real Worker handler) ----
+const origin='https://test.invalid'
+async function askChange(f,cookie,secret){
+ const template=await(await f.call('payout-key/challenge',cookie,{})).json()
+ const r=await f.call('payout-key/change',cookie,f.sign(template,secret))
+ return {status:r.status,body:await r.json()}
+}
+const keepEvent=(f,secret,{tags=[['u',origin+'/api/payout-key/keep'],['method','POST']],at=Math.floor(Date.now()/1000)}={})=>f.sign({kind:27235,created_at:at,tags,content:''},secret)
+const keep=async(f,signed)=>{const r=await f.call('payout-key/keep','',signed);return {status:r.status,body:await r.json()}}
+
+test('both keys: the enrolled key signed in now and the new key signs, so the key changes at once',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),next=f.key(),check=frozen(f)
+ const r=await askChange(f,cookie,next)
+ assert.deepEqual([r.status,r.body],[200,{state:'done'}])
+ assert.equal(payoutKey(f,id),f.hex(next))
+ assert.deepEqual([latest(f,id).kind,latest(f,id).state],['now','done'])
+ // The old key's grant is still live, but it is no longer the enrolled key.
+ assert.equal(await withdraw(f,cookie),403)
+ assert.equal(await f.login(cookie,owner),200);assert.equal(await withdraw(f,cookie),403)
+ assert.equal(await f.login(cookie,next),200);assert.equal(await withdraw(f,cookie),400)
+ assert.equal((await f.status(cookie)).keyChange.state,'done')
+ check()
+})
+
+test('both keys with an enrolled grant six minutes old: the change waits and the key stays',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),check=frozen(f)
+ ageGrant(f,id,6*60000)
+ const r=await askChange(f,cookie,f.key())
+ assert.equal(r.status,202);assert.equal(r.body.state,'waiting')
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ check()
+})
+
+test('cookie only: the new key asks, waits 14 days by the DB clock, and cannot withdraw meanwhile',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),next=f.key(),check=frozen(f)
+ await f.call('nostr/logout',cookie,{})
+ const r=await askChange(f,cookie,next)
+ assert.equal(r.status,202)
+ const row=latest(f,id)
+ assert.equal(row.kind,'wait');assert.equal(row.state,'waiting')
+ assert.equal(r.body.due,row.requested_ms+WAIT);assert.equal(row.due_ms,row.requested_ms+WAIT)
+ assert.ok(Math.abs(row.requested_ms-Date.now())<5000)
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ // During the wait the new key, signed in, is refused.
+ assert.equal(await f.login(cookie,next),200)
+ assert.equal(await verified(f,cookie),false)
+ assert.equal(await withdraw(f,cookie),403)
+ assert.equal(latest(f,id).state,'waiting')
+ const change=(await f.status(cookie)).keyChange
+ assert.equal(change.state,'waiting');assert.equal(change.kind,'wait');assert.equal(change.due,row.due_ms)
+ assert.match(change.newKey,/^npub1.{7}….{6}$/);assert.equal(change.askAgain,null)
+ // The enrolled key signs in: the request is cancelled and that key withdraws.
+ assert.equal(await f.login(cookie,owner),200)
+ assert.deepEqual([latest(f,id).state,latest(f,id).ended_by],['cancelled','old_key'])
+ assert.equal(await withdraw(f,cookie),400)
+ const shown=(await f.status(cookie)).keyChange
+ assert.equal(shown.state,'cancelled');assert.equal(shown.endedBy,'old_key');assert.equal(shown.askAgain,shown.endedAt+WAIT)
+ check()
+})
+
+test('after a recovery restore the new key asks and the same wait rules hold; restore alone never withdraws',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),next=f.key(),stranger=f.key()
+ const code=await f.saveCode(cookie),check=frozen(f)
+ const back=(await f.restore(code)).cookie
+ // The Dec 6 rule: any other key signed in on the restored cookie is refused.
+ assert.equal(await f.login(back,stranger),200)
+ assert.equal(await withdraw(f,back),403)
+ // No fresh enrolled grant, so the route never gives an immediate change, and the DB refuses one.
+ assert.throws(()=>nowRaw(f,id,f.hex(next)),/old key must sign/)
+ const r=await askChange(f,back,next)
+ assert.equal(r.status,202)
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ assert.equal(await f.login(back,next),200);assert.equal(await withdraw(f,back),403)
+ assert.equal(await f.login(back,owner),200)
+ assert.equal(latest(f,id).state,'cancelled')
+ assert.equal(await withdraw(f,back),400)
+ check()
+})
+
+test('a matured request completes on the status call, by the cron, or on any sign-in, never cancelled by the old key',async()=>{
+ const f=await recoveryFixture(),a=await enrolled(f),b=await enrolled(f),c=await enrolled(f),na=f.key(),nb=f.key(),nc=f.key(),check=frozen(f)
+ for(const [w,k] of [[a,na],[b,nb],[c,nc]]){await f.call('nostr/logout',w.cookie,{});askRaw(f,w.id,f.hex(k),15*DAY)}
+ // a: the status call settles it.
+ assert.equal((await f.status(a.cookie)).keyChange.state,'done')
+ assert.equal(payoutKey(f,a.id),f.hex(na))
+ assert.equal(await f.login(a.cookie,na),200);assert.equal(await withdraw(f,a.cookie),400)
+ assert.equal(await f.login(a.cookie,a.owner),200);assert.equal(await withdraw(f,a.cookie),403)
+ // b: the cron, with no visit.
+ const waits=[],env={...f.env,CAMPAIGN_ENABLED:'0'}
+ const {default:worker}=await import('../src/worker.js')
+ await worker.scheduled({scheduledTime:Date.UTC(2026,0,1,0,2)},env,{waitUntil:p=>waits.push(p)})
+ await Promise.allSettled(waits)
+ assert.equal(latest(f,b.id).state,'done');assert.equal(payoutKey(f,b.id),f.hex(nb))
+ // c: the old key signs in at maturity: the sign-in completes the change, it does not cancel it.
+ assert.equal(await f.login(c.cookie,c.owner),200)
+ assert.deepEqual([latest(f,c.id).state,latest(f,c.id).ended_by],['done',null])
+ assert.equal(payoutKey(f,c.id),f.hex(nc))
+ assert.equal(await withdraw(f,c.cookie),403)
+ check()
+})
+
+test('the enrolled key stops a waiting change without a cookie; bad, old or foreign events stop nothing',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),other=await enrolled(f),check=frozen(f)
+ await f.call('nostr/logout',cookie,{})
+ assert.equal((await askChange(f,cookie,f.key())).status,202)
+ const bad=[
+  keepEvent(f,owner,{at:Math.floor(Date.now()/1000)-121}),
+  keepEvent(f,owner,{tags:[['u',origin+'/api/payout-key/keep'],['method','POST'],['challenge','x']]}),
+  keepEvent(f,owner,{tags:[['u',origin+'/api/payout-key/change'],['method','POST']]}),
+  (()=>{const s=keepEvent(f,owner);s.event.sig=s.event.sig.replace(/^./,c=>c==='0'?'1':'0');return s})(),
+  (()=>{const s=keepEvent(f,owner);s.event.content='keep';return s})(),
+ ]
+ for(const signed of bad)assert.equal((await keep(f,signed)).status,403)
+ // A valid event from a key that is not the enrolled one finds nothing to stop.
+ assert.deepEqual(await keep(f,keepEvent(f,other.owner)),{status:200,body:{stopped:0}})
+ assert.equal(latest(f,id).state,'waiting')
+ const good=keepEvent(f,owner)
+ assert.deepEqual(await keep(f,good),{status:200,body:{stopped:1}})
+ assert.deepEqual([latest(f,id).state,latest(f,id).ended_by],['cancelled','old_key'])
+ assert.deepEqual(await keep(f,good),{status:200,body:{stopped:0}})
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ check()
+})
+
+test('a keep event after the due time stops nothing; the change completes',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),next=f.key(),check=frozen(f)
+ askRaw(f,id,f.hex(next),15*DAY)
+ assert.deepEqual(await keep(f,keepEvent(f,owner)),{status:200,body:{stopped:0}})
+ assert.equal(latest(f,id).state,'waiting')
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ assert.equal((await f.status(cookie)).keyChange.state,'done')
+ assert.equal(payoutKey(f,id),f.hex(next))
+ check()
+})
+
+test('admin stop: only a live admin personal grant stops a waiting change, once',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),check=frozen(f)
+ await f.call('nostr/logout',cookie,{})
+ assert.equal((await askChange(f,cookie,f.key())).status,202)
+ const rid=latest(f,id).id,stop=async(c,body={id:rid})=>{const r=await f.call('admin/key-changes/stop',c,body);return r.status}
+ // Campaign reviewer only: not signed in for the app.
+ const camp=await f.session();assert.equal(await f.login(camp,f.campaign,'caracas/reviewer-'),200);assert.equal(await stop(camp),401)
+ // The admin key as task-map reviewer only: admin view, but no live personal grant.
+ const map=await f.session();assert.equal(await f.login(map,f.admin,'task-map/'),200);assert.equal(await stop(map),403)
+ // Another personal key.
+ const plain=await f.session();assert.equal(await f.login(plain,f.key()),200);assert.equal(await stop(plain),403)
+ // The admin, signed out.
+ const admin=await f.session();assert.equal(await f.login(admin,f.admin),200)
+ const listed=await f.adminJobs(admin,true)
+ assert.equal(listed.keyChanges.waiting.length,1)
+ assert.deepEqual(Object.keys(listed.keyChanges.waiting[0]).sort(),['due','earlier','id','recoveryUsedAt','requestedAt','sats','worker'])
+ assert.equal(listed.keyChanges.waiting[0].worker,id.slice(0,8));assert.equal(listed.keyChanges.waiting[0].sats,10)
+ assert.ok(!JSON.stringify(listed.keyChanges).includes(f.hex(owner)))
+ await f.call('nostr/logout',admin,{});assert.equal(await stop(admin),401)
+ assert.equal(await f.login(admin,f.admin),200)
+ assert.equal(await stop(admin,{id:String(rid)}),400)
+ assert.equal(latest(f,id).state,'waiting')
+ assert.equal(await stop(admin),200)
+ const adminId=f.db.prepare('SELECT worker FROM nostr_login WHERE pubkey=?').get(f.hex(f.admin)).worker
+ assert.deepEqual([latest(f,id).state,latest(f,id).ended_by,latest(f,id).stopped_by],['stopped','admin',adminId])
+ assert.equal(await stop(admin),409)
+ const after=await f.adminJobs(admin,true)
+ assert.equal(after.keyChanges.waiting.length,0);assert.equal(after.keyChanges.ended[0].state,'stopped')
+ assert.equal((await f.status(cookie)).keyChange.state,'stopped')
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ check()
+})
+
+test('a new ask waits out 14 days after a cancel or stop; an immediate change is never paused',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),admin=await enrolled(f),check=frozen(f)
+ await f.call('nostr/logout',cookie,{})
+ assert.equal((await askChange(f,cookie,f.key())).status,202)
+ assert.equal(await f.login(cookie,owner),200) // cancels
+ await f.call('nostr/logout',cookie,{})
+ const paused=await askChange(f,cookie,f.key())
+ assert.equal(paused.status,429)
+ assert.equal(paused.body.askAgain,latest(f,id).ended_ms+WAIT)
+ assert.equal(paused.body.error,'A change was stopped recently. You can ask again from '+new Date(paused.body.askAgain).toISOString().slice(0,10)+'.')
+ // A direct insert is paused by the DB too.
+ assert.throws(()=>askRaw(f,id,f.hex(f.key())),/key change paused/)
+ // A stop pauses the same way.
+ askRaw(f,admin.id,f.hex(f.key()))
+ f.db.prepare("UPDATE payout_key_changes SET state='stopped',ended_ms=unixepoch()*1000,ended_by='admin',stopped_by=? WHERE worker=? AND state='waiting'").run(id,admin.id)
+ await f.call('nostr/logout',admin.cookie,{})
+ assert.equal((await askChange(f,admin.cookie,f.key())).status,429)
+ // An immediate change is not paused: the enrolled key could already withdraw everything.
+ const next=f.key()
+ assert.equal(await f.login(cookie,owner),200)
+ assert.deepEqual(await askChange(f,cookie,next),{status:200,body:{state:'done'}})
+ assert.equal(payoutKey(f,id),f.hex(next))
+ check()
+})
+
+test('a cancel 15 days old no longer pauses a new ask',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f),check=frozen(f)
+ askRaw(f,id,f.hex(f.key()),13*DAY)
+ f.db.prepare("UPDATE payout_key_changes SET state='cancelled',ended_ms=unixepoch()*1000-15*86400000,ended_by='old_key' WHERE worker=?").run(id)
+ await f.call('nostr/logout',cookie,{})
+ assert.equal((await askChange(f,cookie,f.key())).status,202)
+ assert.equal(payoutKey(f,id),f.hex(owner))
+ check()
+})
+
+test('one waiting request: a second ask gets 409',async()=>{
+ const f=await recoveryFixture(),{cookie,id}=await enrolled(f),check=frozen(f)
+ await f.call('nostr/logout',cookie,{})
+ assert.equal((await askChange(f,cookie,f.key())).status,202)
+ const again=await askChange(f,cookie,f.key())
+ assert.deepEqual(again,{status:409,body:{error:'A change is already waiting.'}})
+ assert.equal(changes(f,id).length,1)
+ check()
+})
+
+test('the key change challenge works once, for its own worker, before its deadline, and dies on sign-out and restore',async()=>{
+ const f=await recoveryFixture(),{cookie,id}=await enrolled(f),b=await enrolled(f),next=f.key(),check=frozen(f)
+ await f.call('nostr/logout',cookie,{});await f.call('nostr/logout',b.cookie,{})
+ const challenge=async c=>(await f.call('payout-key/challenge',c,{})).json()
+ const send=async(c,template)=>(await f.call('payout-key/change',c,f.sign(structuredClone(template),next))).status
+ assert.equal((await f.call('payout-key/challenge','',{})).status,401)
+ // Another worker's challenge.
+ assert.equal(await send(cookie,await challenge(b.cookie)),403)
+ // Expired.
+ let t=await challenge(cookie);f.db.prepare('UPDATE payout_key_nonce SET deadline=? WHERE worker=?').run(Date.now()-1,id);assert.equal(await send(cookie,t),403)
+ // Sign-out.
+ t=await challenge(cookie);await f.call('nostr/logout',cookie,{});assert.equal(await send(cookie,t),403)
+ // Restore.
+ t=await challenge(b.cookie)
+ assert.equal(await f.login(b.cookie,b.owner),200)
+ const back=(await f.restore(await f.saveCode(b.cookie))).cookie
+ assert.deepEqual({...f.db.prepare('SELECT nonce,deadline FROM payout_key_nonce WHERE worker=?').get(b.id)},{nonce:null,deadline:0})
+ assert.equal(await send(back,t),403)
+ assert.equal(changes(f,b.id).length,0)
+ // Reused.
+ t=await challenge(cookie)
+ assert.equal(await send(cookie,t),202)
+ assert.equal(await send(cookie,t),403)
+ assert.equal(changes(f,id).length,1)
+ check()
+})
+
+test('the enrolled key itself gives 409, and a worker with no key gets 409 and still enrolls by signing in',async()=>{
+ const f=await recoveryFixture(),{owner,cookie,id}=await enrolled(f)
+ assert.deepEqual(await askChange(f,cookie,owner),{status:409,body:{error:'This account is already linked to your earnings.'}})
+ const fresh=await f.session(),fid=f.workerOf(),first=f.key();f.earn(fid,'none');const check=frozen(f)
+ assert.deepEqual(await askChange(f,fresh,f.key()),{status:409,body:{error:'No Nostr account is linked to your earnings yet. Sign in to link one.'}})
+ assert.equal(await f.login(fresh,first),200)
+ assert.equal(payoutKey(f,fid),f.hex(first))
+ assert.equal(await withdraw(f,fresh),400)
+ assert.equal(changes(f,id).length+changes(f,fid).length,0)
+ assert.equal((await f.call('payout-key/change','',{event:{}})).status,401)
+ check()
+})
+
+test('reviewer sign-ins with the enrolled key never give an immediate change and never cancel',async()=>{
+ const f=await recoveryFixture()
+ // Workers whose enrolled key is the map reviewer (admin) key or the campaign reviewer key.
+ const enrollWith=async secret=>{const c=await f.session(),id=f.workerOf();f.earn(id,'r'+(++earned));assert.equal(await f.login(c,secret),200);await f.call('nostr/logout',c,{});return {c,id}}
+ const map=await enrollWith(f.admin),camp=await enrollWith(f.campaign),check=frozen(f)
+ assert.equal(await f.login(map.c,f.admin,'task-map/'),200)
+ assert.equal(await f.login(camp.c,f.campaign,'caracas/reviewer-'),200)
+ for(const w of [map,camp]){
+  assert.equal((await askChange(f,w.c,f.key())).status,202)
+  assert.equal(latest(f,w.id).kind,'wait')
+ }
+ assert.equal(await f.login(map.c,f.admin,'task-map/'),200)
+ assert.equal(await f.login(camp.c,f.campaign,'caracas/reviewer-'),200)
+ for(const w of [map,camp])assert.equal(latest(f,w.id).state,'waiting')
+ check()
+})
+
+test('a cookie replaced by a recovery restore is told when, and nothing else',async()=>{
+ const f=await recoveryFixture(),{owner,cookie}=await enrolled(f)
+ const back=(await f.restore(await f.saveCode(cookie))).cookie
+ const old=await f.status(cookie)
+ assert.equal(typeof old.sessionReplaced.at,'number');assert.ok(Math.abs(old.sessionReplaced.at-Date.now())<5000)
+ assert.deepEqual(Object.keys(old).sort(),['campaignMap','sessionReplaced','signedIn','taskMap','testimonialReview'])
+ assert.deepEqual(Object.keys(old.sessionReplaced),['at'])
+ assert.equal(old.signedIn,false)
+ assert.equal((await f.status('ow_session='+'e'.repeat(64))).sessionReplaced,undefined)
+ assert.equal((await f.status(back)).sessionReplaced,undefined)
+ assert.equal(await f.login(back,owner),200)
+ assert.equal((await f.status(back)).sessionReplaced,undefined)
+})
+
+test('while paid work is paused the front passes the four key change routes',async()=>{
+ const {default:front}=await import('../front/entry.js')
+ const env={BRAIN:{fetch:r=>new Response('brain '+new URL(r.url).pathname)}}
+ for(const path of ['/api/payout-key/challenge','/api/payout-key/change','/api/payout-key/keep','/api/admin/key-changes/stop']){
+  const r=await front.fetch(new Request('https://brain.openwork.works'+path,{method:'POST'}),env)
+  assert.equal(r.status,200,path);assert.equal(await r.text(),'brain '+path)
+ }
+ assert.equal((await front.fetch(new Request('https://brain.openwork.works/api/payout-key/other',{method:'POST'}),env)).status,503)
 })

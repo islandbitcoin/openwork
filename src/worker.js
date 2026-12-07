@@ -9,7 +9,8 @@ import {caracas,cleanCaracas} from './caracas.js'
 import {syncPosterGallery} from './poster-gallery.js'
 import {activateWalletLimit,campaignCheckout,finalPosterFunding,expandTo250} from './campaign-pay.js'
 import {market,syncMarketplace} from './market.js'
-import {payoutsReady,requirePayouts,hasRecentPayoutSignIn,PAYOUT_KEY_REQUIRED} from './payout-access.js'
+import {payoutsReady,requirePayouts,hasRecentPayoutSignIn,settleKeyChanges,PAYOUT_KEY_REQUIRED} from './payout-access.js'
+import {keyChangeChallenge,changeKey,keepKey,keyChangeStatus,sessionReplaced,stopKeyChange} from './payout-key.js'
 import {locationResult,placeReview} from './place-review.js'
 import {forge} from './forge.js'
 import {funding} from './funding.js'
@@ -64,6 +65,8 @@ export default {async scheduled(event,env,ctx){
  ctx.waitUntil(pruneImpressionUploads(env).catch(()=>console.warn('Testimonial storage cleanup deferred.')))
  if(new Date(event.scheduledTime).getUTCMinutes()===0)ctx.waitUntil(pruneImpressionEvents(env.DB).catch(()=>{}))
  ctx.waitUntil(syncMarketplace(env))
+ // A key change that has waited its 14 days completes even if nobody visits.
+ ctx.waitUntil(settleKeyChanges(env.DB).catch(()=>console.warn('Key change settlement deferred.')))
  // Privacy cleanup runs during a pause too.
  ctx.waitUntil(cleanCaracas(env).catch(()=>console.warn('Poster retention cleanup deferred.')))
  if(env.CAMPAIGN_ENABLED==='1'){
@@ -89,14 +92,20 @@ export default {async scheduled(event,env,ctx){
   if(env.CAMPAIGN_ENABLED!=='1'||!env.REVIEW_TOKEN||req.headers.get('authorization')!=='Bearer '+env.REVIEW_TOKEN)fail(403,'Private operation.')
   try{return json(await activateWalletLimit(env))}catch(e){if(e.status)throw e;fail(503,'Activation failed: '+String(e.message).slice(0,180))}
  }
- if(p==='/api/admin/jobs'||p==='/api/admin/jobs/remove'){
-  const removing=p==='/api/admin/jobs/remove'
+ if(p==='/api/admin/jobs'||p==='/api/admin/jobs/remove'||p==='/api/admin/key-changes/stop'){
+  const removing=p!=='/api/admin/jobs'
   if(method!==(removing?'POST':'GET'))fail(405,'Unsupported request.')
   const admin=await user(req,db),auth=await identity(env,admin)
   if(!auth.signedIn)fail(401,'Sign in with Nostr to open the admin dashboard.')
   if(!auth.taskMap)fail(403,'This Nostr account does not have admin access.')
   // Legacy sign-ins for viewing the map cannot authorize a destructive action.
   const canRemove=(removing||url.searchParams.has('job'))&&!!await db.prepare('SELECT 1 FROM nostr_login WHERE worker=? AND pubkey=? AND until_ms>?').bind(admin,reviewerKey(env.WORLD_MAP_REVIEWER_NPUB),Date.now()).first()
+  if(p==='/api/admin/key-changes/stop'){
+   // A stop needs the admin key's own live personal grant, like a delete. It can
+   // only stop a waiting request; nothing here completes or speeds one.
+   if(!canRemove)fail(403,'Sign in with the admin Nostr account to stop a change.')
+   return json(await stopKeyChange({db,id:(await body(req,256))?.id,admin,fail}))
+  }
   if(removing){
    if(!canRemove)fail(403,'Sign in with the admin Nostr account to delete a task.')
    return json(await removeMarketJob(db,(await body(req,256))?.job,admin,fail))
@@ -172,13 +181,22 @@ export default {async scheduled(event,env,ctx){
   if(id){
    // Keep the worker's browser identity, earnings and historical signer.
    // Revoke active grants and outstanding challenges together.
-   await db.batch(['nostr_login','reviewer_login','map_reviewer_login'].map(table=>
-    db.prepare(`UPDATE ${table} SET nonce=NULL,deadline=0,until_ms=0 WHERE worker=?`).bind(id)))
+   await db.batch([...['nostr_login','reviewer_login','map_reviewer_login'].map(table=>
+    db.prepare(`UPDATE ${table} SET nonce=NULL,deadline=0,until_ms=0 WHERE worker=?`).bind(id)),
+    db.prepare('UPDATE payout_key_nonce SET nonce=NULL,deadline=0 WHERE worker=?').bind(id)])
   }
   return json({ok:true})
  }
  if(p==='/api/nostr/status'&&method==='GET'){
-  const id=await user(req,db),auth=await identity(env,id,true);
+  const id=await user(req,db);
+  // A matured key change completes before anything is reported.
+  if(id)await settleKeyChanges(db,id);
+  const auth=await identity(env,id,true);
+  if(id){const change=await keyChangeStatus(db,id);if(change)auth.keyChange=change}
+  else if(sessionToken(req)){
+   // A cookie a recovery restore replaced: the old browser is told when, and nothing else.
+   const replaced=await sessionReplaced(db,await hash(sessionToken(req)));if(replaced)auth.sessionReplaced=replaced
+  }
   if(id&&!auth.signedIn){
    const needsSetup=await db.prepare(`
     SELECT 1 FROM wallet_available
@@ -196,6 +214,16 @@ export default {async scheduled(event,env,ctx){
   const id=await user(req,db);if(!id)fail(401,'Start a worker session first.')
   return await reviewerLogin({db,id,scope:'personal',op:p.endsWith('/challenge')?'reviewer-challenge':'reviewer-login',req,now:Date.now(),fail,body,json,hash})
  }
+ if(p==='/api/payout-key/challenge'&&method==='POST'){
+  const id=await user(req,db);if(!id)fail(401,'Start a worker session first.')
+  return await keyChangeChallenge({db,id,req,now:Date.now(),json})
+ }
+ if(p==='/api/payout-key/change'&&method==='POST'){
+  const id=await user(req,db);if(!id)fail(401,'Start a worker session first.')
+  return await changeKey({db,id,req,now:Date.now(),fail,body,json,hash})
+ }
+ // No cookie: the enrolled key's signature alone stops a waiting change.
+ if(p==='/api/payout-key/keep'&&method==='POST')return await keepKey({db,req,now:Date.now(),fail,body,json,hash})
  if(['/api/league','/api/ranks'].includes(p)&&!(await identity(env,await user(req,db))).signedIn)fail(401,'Sign in with Nostr.')
  if(p==='/api/league'||p==='/api/ranks'||p==='/api/me')return await league(req,env,{id:await user(req,db),body,json,fail});
  if(p==='/api/submit'&&method==='POST'){

@@ -153,7 +153,10 @@ test('recovery spends its code once and signs out every role and challenge, keep
  assert.equal((await(await call('status',a2)).json()).earned,10)
  // The previous browsers are signed out.
  for(const old of [a,b,c]){
-  assert.deepEqual(await status(old),{signedIn:false,taskMap:false,testimonialReview:false,campaignMap:false})
+  // Migration 0055: the old browser is also told when its cookie was replaced, and nothing else.
+  const {sessionReplaced,...signedOut}=await status(old)
+  assert.deepEqual(signedOut,{signedIn:false,taskMap:false,testimonialReview:false,campaignMap:false})
+  assert.deepEqual(Object.keys(sessionReplaced),['at']);assert.equal(typeof sessionReplaced.at,'number')
   assert.equal((await call('recovery/save',old,{})).status,401)
  }
  assert.equal(await adminJobs(a),401)
